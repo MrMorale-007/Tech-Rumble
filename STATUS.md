@@ -1,6 +1,6 @@
 # Tech Rumble 2 — Project Status Tracker
 
-**Last Updated:** 2026-11-26  
+**Last Updated:** 2026-11-29  
 **Current Phase:** Phase 1 — 100% FIRMWARE COMPLETE (All 6 `.ino` Tabs Implemented & Verified)  
 **Git Branch:** `main` (tracking `origin/main` → `https://github.com/MrMorale-007/Tech-Rumble`)
 
@@ -97,6 +97,10 @@
 - [ ] **Step 6:** Final Arduino IDE Core `2.0.17` compile check & full bench/field validation.
 
 ---
+
+## Hardware Wiring Notes Confirmed (2026-11-29)
+- [x] **ESP32 Variant:** 38-pin ESP32 DevKit V1 (all 22 GPIOs in `hardware.ino` remain 100% unchanged; flash pins `GPIO 6–11`, `GPIO 12`, and `GPIO 0` untouched).
+- [x] **2× L298N Topology:** Front/Rear split (`L298N #1` = Front FL/FR, `L298N #2` = Rear RL/RR). Left ESP32 signals (`25, 26, 27`) fan out to Ch A (`ENA, IN1, IN2`) of both drivers; Right ESP32 signals (`13, 14, 23`) fan out to Ch B (`ENB, IN3, IN4`) of both drivers — zero firmware changes needed.
 
 ## Bench Calibration Values To Record (Using Step 1 Serial Bench Helper)
 - [ ] `PS4_MAC_ADDRESS` in `TechRumbleRobot.ino` — replace placeholder `"01:02:03:04:05:06"` with paired DualShock 4 MAC.

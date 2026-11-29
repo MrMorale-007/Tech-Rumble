@@ -25,7 +25,7 @@ CAD reference files live in [docs/Car Design/](file:///home/goodkid/Desktop/Tech
 | :--- | :--- | :--- |
 | **MCU** | 1× ESP32 DevKit V1 | Classic Bluetooth active for PS4 → **ADC2 unavailable**; use **ADC1 only** for analog reads. |
 | **Drive Motors** | 4× JGA25-370 Geared DC Motors | 4WD skid-steer; **65 mm tires (actual OD `68 mm` per CAD)** → circumference `≈ 213.6 mm`. |
-| **Motor Drivers** | 2× L298N Dual H-Bridge | Side-ganged: **L298N #1 = Left (FL + RL)**, **L298N #2 = Right (FR + RR)**. Inputs tied per side (`ENA+ENB`, `IN1+IN3`, `IN2+IN4`) for heat balance & 6-pin control. |
+| **Motor Drivers** | 2× L298N Dual H-Bridge | Front/Rear split: **L298N #1 = Front (Ch A = FL, Ch B = FR)**, **L298N #2 = Rear (Ch A = RL, Ch B = RR)**. ESP32 Left signals (`25, 26, 27`) fan out to both drivers' Ch A (`ENA, IN1, IN2`); Right signals (`13, 14, 23`) fan out to both drivers' Ch B (`ENB, IN3, IN4`) → 6 GPIOs total. |
 | **Robotic Arm** | 4× MG996R Servos (3× Full Metal: Base, Shoulder, Elbow + 1× Half Metal: Gripper) | Parallelogram linkage keeps parallel-jaw geared gripper level. **Powered ONLY from external 5V Buck Converter** (never ESP32 5V/VIN); shared GND required. |
 | **Ultrasonics** | 3× HC-SR04 (Front, Left, Right) | Front on bumper; Left & Right mid-chassis pointing 180° opposite. **MANDATORY `1 kΩ / 2 kΩ` voltage dividers on all 3 ECHO pins** (`5 V → 3.33 V`). |
 | **Line Sensors** | 3× TCRT5000 IR Modules (Left, Center, Right) | Mounted in horizontal row on front underside, right behind front scoop. |
@@ -45,12 +45,12 @@ CAD reference files live in [docs/Car Design/](file:///home/goodkid/Desktop/Tech
 
 | Peripheral | Signal Name | GPIO | Direction / Type | Notes & Safety Check |
 | :--- | :--- | :---: | :--- | :--- |
-| **Left Motors (L298N #1)** | `PIN_MOTOR_L_EN` | **25** | Output (LEDC Ch 0) | Clean GPIO, no boot glitch. Drives Left ENA+ENB. |
-| | `PIN_MOTOR_L_IN1` | **26** | Output | Clean GPIO. Drives Left IN1+IN3. |
-| | `PIN_MOTOR_L_IN2` | **27** | Output | Clean GPIO. Drives Left IN2+IN4. |
-| **Right Motors (L298N #2)** | `PIN_MOTOR_R_EN` | **13** | Output (LEDC Ch 1) | Clean GPIO, no boot glitch. Drives Right ENA+ENB. |
-| | `PIN_MOTOR_R_IN1` | **14** | Output | Brief boot pulse harmless while `EN = LOW`. Drives Right IN1+IN3. |
-| | `PIN_MOTOR_R_IN2` | **23** | Output | Clean GPIO. Drives Right IN2+IN4. |
+| **Left Motors** *(Front-L & Rear-L: Ch A on both L298Ns)* | `PIN_MOTOR_L_EN` | **25** | Output (LEDC Ch 0) | Clean GPIO, no boot glitch. Drives Front + Rear `ENA`. |
+| | `PIN_MOTOR_L_IN1` | **26** | Output | Clean GPIO. Drives Front + Rear `IN1`. |
+| | `PIN_MOTOR_L_IN2` | **27** | Output | Clean GPIO. Drives Front + Rear `IN2`. |
+| **Right Motors** *(Front-R & Rear-R: Ch B on both L298Ns)* | `PIN_MOTOR_R_EN` | **13** | Output (LEDC Ch 1) | Clean GPIO, no boot glitch. Drives Front + Rear `ENB`. |
+| | `PIN_MOTOR_R_IN1` | **14** | Output | Brief boot pulse harmless while `EN = LOW`. Drives Front + Rear `IN3`. |
+| | `PIN_MOTOR_R_IN2` | **23** | Output | Clean GPIO. Drives Front + Rear `IN4`. |
 | **Robotic Arm Servos** | `PIN_SERVO_BASE` | **16** | Output (LEDC Ch 2) | RX2, zero boot glitch. |
 | | `PIN_SERVO_SHOULDER` | **17** | Output (LEDC Ch 3) | TX2, zero boot glitch. |
 | | `PIN_SERVO_ELBOW` | **21** | Output (LEDC Ch 4) | Zero boot glitch. |

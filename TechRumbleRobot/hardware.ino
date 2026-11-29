@@ -23,7 +23,8 @@
 //  1. LOCKED GPIO PIN DEFINITIONS (30-Pin ESP32 DevKit V1)
 // ============================================================================
 
-// Drive Motors: 4x JGA25-370 via 2x L298N (Side-ganged: #1=Left FL+RL, #2=Right FR+RR)
+// Drive Motors: 4x JGA25-370 via 2x L298N (Front/Rear split: #1=Front FL+FR, #2=Rear RL+RR;
+// Left GPIOs 25/26/27 fan out to both drivers' ENA/IN1/IN2; Right 13/14/23 to both ENB/IN3/IN4)
 #define PIN_MOTOR_L_EN      25   // LEDC HS Timer 0, Ch 0 (1 kHz, 8-bit)
 #define PIN_MOTOR_L_IN1     26
 #define PIN_MOTOR_L_IN2     27
