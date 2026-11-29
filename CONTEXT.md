@@ -2,7 +2,7 @@
 
 ## 1. Repository & Stack (Locked In)
 - **GitHub Repository:** `https://github.com/MrMorale-007/Tech-Rumble` (default branch: `main`)
-- **MCU Board:** ESP32 DevKit V1 (30-pin standard layout assumed so every pin is valid on both 30-pin and 38-pin variants)
+- **MCU Board:** **38-pin ESP32 DevKit V1** (pinout avoids flash pins `GPIO 6–11`, `GPIO 0`, and `GPIO 12`, so it is also 30-pin compatible)
 - **Arduino Core:** **ESP32 Arduino Core `2.0.17` (`2.x`)**
   - **CRITICAL API RULE:** Use Core `2.x` LEDC functions (`ledcSetup()`, `ledcAttachPin()`, `ledcWrite()`). Do **NOT** use Core `3.x` `ledcAttach()`.
 - **Wireless Controller:** Sony PS4 DualShock 4 via **`PS4Controller` (`aed3`)** library — **NOT PS5**.
@@ -11,8 +11,8 @@
   - `TechRumbleRobot/hardware.ino` — **ALL** GPIO, LEDC PWM, servo interpolation, ultrasonic/encoder ISRs, IR sampling, grip switch, status LED
   - `TechRumbleRobot/manual.ino` — PS4 DualShock 4 drive (Ramps / Loading Zone) & arm/gripper control with Grip-Lock
   - `TechRumbleRobot/line_follower.ino` — Fully autonomous 3-IR PD line follower (90° corner, 5 cm gap, 45° zig-zag, end bars)
-  - `TechRumbleRobot/maze.ino` — Autonomous ultrasonic wall-centering maze solver (mirrored Lane A / Lane B + encoder turns)
-  - `TechRumbleRobot/sumo.ino` — Knockout Battle Royale manual combat drive profile, arm combat tuck, grip-lock & edge/proximity feedback
+  - `TechRumbleRobot/maze.ino` — Autonomous ultrasonic wall-centering maze solver (mirrored Lane A / Lane B, encoder turns, dead-end simplification & ESP32 NVS Learn/Replay)
+  - `TechRumbleRobot/sumo.ino` — Autonomous Mini/Mega Sumo combat mode (5 s non-blocking countdown, arm stow/tuck, highest-priority dohyo ring-edge escape, 3-ultrasonic Search/Align/Ram)
   - **Zero `.h` or `.cpp` files allowed.**
 - **Execution Architecture:** 100% **non-blocking (`millis()` / `micros()` / ISR)** loops. No `delay()` in active loops, no blocking `pulseIn()`.
 
@@ -36,12 +36,12 @@ CAD reference files live in [docs/Car Design/](file:///home/goodkid/Desktop/Tech
 
 ---
 
-## 3. Standardized ESP32 DevKit V1 Pinout (30-Pin Safe)
+## 3. Standardized ESP32 DevKit V1 Pinout (38-Pin Board, 30-Pin Compatible)
 
 > **Reserved / Untouched Pins:**
 > - `GPIO 1 (TX0)` & `GPIO 3 (RX0)`: Reserved for USB Serial upload & debug telemetry.
-> - `GPIO 12 (MTDI)`: **DO NOT USE** (flash voltage strapping pin — HIGH at boot causes bootloop).
-> - `GPIO 6–11`: Internal SPI flash (unavailable).
+> - `GPIO 0 (BOOT)` & `GPIO 12 (MTDI)`: **DO NOT USE** (boot-mode / flash-voltage strapping pins).
+> - `GPIO 6–11` (`CLK, D0, D1, D2, D3, CMD`): Internal SPI flash — **DO NOT USE** (causes immediate crash/bootloop).
 
 | Peripheral | Signal Name | GPIO | Direction / Type | Notes & Safety Check |
 | :--- | :--- | :---: | :--- | :--- |
