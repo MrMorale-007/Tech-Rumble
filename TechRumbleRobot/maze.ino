@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  Tech Rumble 2 — Autonomous Maze Solver (Learn & Replay via ESP32 NVS)
+ *  Tech Rumble 2 — Autonomous Maze Solver (Encoder-Free + ESP32 NVS Replay)
  *  File: TechRumbleRobot/maze.ino
  *
  *  STRICT HARDWARE ISOLATION & RULE 4 COMPLIANCE:
@@ -14,6 +14,8 @@
  *  ARENA GEOMETRY & FEATURES (see RULES_CHECKLIST.md & Arena Guide p. 2):
  *   - Maze footprint: ~335 x 350 cm, walls 20 cm high, corridors 35 cm clear
  *     (~5 cm clearance per side for a 25 cm robot -> tight ultrasonic P-centering).
+ *   - Uses 3 independent HC-SR04 ultrasonics (Front/Left/Right, zero crosstalk)
+ *     + bench-calibrated non-blocking timed 90/180 deg turns (no wheel encoders).
  *   - Mirrored tracks: LANE_A uses Left-Hand Rule (L-S-R-B), LANE_B mirrors to
  *     Right-Hand Rule (R-S-L-B). Separate NVS keys ("path_a" / "path_b").
  *   - Dead-End Shortest-Path Optimization (applied iteratively on Learn run):
@@ -22,13 +24,13 @@
  *   - ESP32 Preferences (NVS): Saves simplified optimal path on goal/exit
  *     arrival so subsequent runs execute REPLAY directly.
  *   - Goal / Loading Zone / Exit Detection: Sustained open-zone detection
- *     (all 3 ultrasonics open) after minimum travel -> brakes, saves NVS
+ *     (all 3 ultrasonics open) after minimum run time -> brakes, saves NVS
  *     path (if Learning), and hands off cleanly to MODE_IDLE_SAFE.
  * ============================================================================
  */
 
 // ============================================================================
-//  EASILY TUNABLE MAZE GEOMETRY, WALL-CENTERING & ENCODER CONSTANTS
+//  EASILY TUNABLE MAZE GEOMETRY, WALL-CENTERING & TURN TIMING CONSTANTS
 // ============================================================================
 
 // Ultrasonic thresholds (cm) tuned for 35 cm corridors & 20 cm high walls
@@ -44,23 +46,22 @@ static const int      MAZE_MAX_STEER_CORR       = 45;      // Cap steering corre
 static const int      MAZE_CRUISE_PWM           = 125;     // Smooth forward corridor speed
 static const int      MAZE_SLOW_PWM             = 85;      // Approach speed near front wall
 static const int      MAZE_MAX_PWM              = 160;     // Hard PWM cap (Sudden Death safe)
-static const int      MAZE_TURN_PWM             = 120;     // Calibrated in-place pivot PWM
+static const int      MAZE_TURN_PWM             = 125;     // Calibrated in-place pivot PWM
 static const int      MAZE_SLEW_STEP            = 14;      // Smooth acceleration ramp (PWM/10ms)
 
-// Wheel encoder calibration (68 mm CAD wheel OD, 20-slot disc -> ~10.68 mm/tick)
-static const float    MAZE_CELL_MM              = 350.0f;  // Nominal corridor cell step (35 cm)
-static const float    MAZE_JUNCTION_PULLIN_MM   = 80.0f;   // Center robot in opening before 90 deg
-static const float    MAZE_POST_TURN_CLEAR_MM   = 180.0f;  // Clear intersection after 90/180 turn
-static const float    MAZE_POST_STRAIGHT_CLR_MM = 260.0f;  // Clear remaining 35 cm opening after 'S'
-static const float    MAZE_MIN_GOAL_DIST_MM     = 500.0f;  // Ignore open start area for first 50 cm
-static const uint32_t MAZE_TURN_90_TICKS        = 15UL;    // Bench-tune for exact 90 deg pivot
-static const uint32_t MAZE_TURN_180_TICKS       = 30UL;    // Bench-tune for exact 180 deg U-turn
+// Non-blocking timed navigation constants (ms — bench-tune on charged 3S battery!)
+static const uint32_t MAZE_TURN_90_MS           = 460UL;   // Duration for exact 90 deg pivot
+static const uint32_t MAZE_TURN_180_MS          = 900UL;   // Duration for exact 180 deg U-turn
+static const uint32_t MAZE_JUNCTION_PULLIN_MS   = 340UL;   // Center robot in opening before turn
+static const uint32_t MAZE_POST_TURN_CLEAR_MS   = 650UL;   // Clear intersection after 90/180 turn
+static const uint32_t MAZE_POST_STRAIGHT_CLR_MS = 1050UL;  // Clear remaining 35 cm opening after 'S'
+static const uint32_t MAZE_SETTLE_MS            = 160UL;   // Brake settle for fresh 3-US pings
 
-// Non-blocking timers & rulebook safety timeouts (ms)
-static const uint32_t MAZE_SETTLE_MS            = 140UL;   // Brake settle for fresh ultrasonic pings
+// Goal confirmation & rulebook safety timeouts (ms)
+static const uint32_t MAZE_MIN_GOAL_TIME_MS     = 2500UL;  // Ignore open start area for first 2.5 s
 static const uint32_t MAZE_GOAL_CONFIRM_MS      = 240UL;   // Sustained open space confirms goal/exit
-static const uint32_t MAZE_TURN_TIMEOUT_MS      = 2200UL;  // Guard against stalled turn/encoder
-static const uint32_t MAZE_STUCK_TIMEOUT_MS     = 2500UL;  // Anti-wall-wedge motor protection
+static const uint32_t MAZE_STUCK_TIMEOUT_MS     = 4500UL;  // Front-US unchanged watchdog (anti-wedge)
+static const float    MAZE_STUCK_MIN_DELTA_CM   = 2.0f;    // Minimum front-US progress to reset watchdog
 static const uint32_t MAZE_MAX_RUN_TIMEOUT_MS   = 240000UL;// 4 min ceiling (< 5 min Group limit)
 
 // Path buffer & ESP32 NVS namespace
@@ -72,11 +73,11 @@ static const char*    MAZE_NVS_NAMESPACE        = "tr2_maze";
 // ============================================================================
 
 enum MazeSubState : uint8_t {
-  MAZE_STATE_ADVANCE     = 0,  // Wall-centered forward travel across corridor / cell
-  MAZE_STATE_PULLIN      = 1,  // Brief pull-in to center wheelbase at side opening
-  MAZE_STATE_SETTLE      = 2,  // Short brake settle for fresh ultrasonic readings
-  MAZE_STATE_DECIDE      = 3,  // Choose L / S / R / B (Learn rule or Replay next step)
-  MAZE_STATE_TURN        = 4   // Non-blocking encoder-counted 90 deg / 180 deg pivot
+  MAZE_STATE_ADVANCE = 0,  // Wall-centered forward travel across corridor
+  MAZE_STATE_PULLIN  = 1,  // Timed pull-in to center wheelbase at side opening
+  MAZE_STATE_SETTLE  = 2,  // Short brake settle for fresh sequential ultrasonic pings
+  MAZE_STATE_DECIDE  = 3,  // Choose L / S / R / B (Learn rule or Replay next step)
+  MAZE_STATE_TURN    = 4   // Non-blocking timed 90 deg / 180 deg pivot
 };
 
 static Preferences  s_mazePrefs;
@@ -91,17 +92,12 @@ static uint8_t      s_mazeReplayIdx      = 0;
 static uint32_t     s_mazeStartMs        = 0;
 static uint32_t     s_mazePhaseStartMs   = 0;
 static uint32_t     s_mazeGoalOpenMs     = 0;
-static uint32_t     s_mazeLastMoveMs     = 0;
-static uint32_t     s_mazeLastTickSum    = 0;
-
-static float        s_mazeTotalDistMm    = 0.0f;
-static float        s_mazeSegmentStartMm = 0.0f;
-static float        s_mazePullinStartMm  = 0.0f;
-static float        s_mazeClearTargetMm  = MAZE_POST_TURN_CLEAR_MM;
-static bool         s_mazeJustTurned     = false;
+static uint32_t     s_mazeClearUntilMs   = 0;
+static uint32_t     s_mazeStuckRefMs     = 0;
+static float        s_mazeStuckRefCm     = 0.0f;
 
 static int8_t       s_mazeTurnDir        = 1;     // -1 = Left CCW, +1 = Right CW
-static uint32_t     s_mazeTurnTargetTicks = 0;
+static uint32_t     s_mazeTurnDurationMs = MAZE_TURN_90_MS;
 
 // ============================================================================
 //  INTERNAL HELPERS — NVS PERSISTENCE & PATH SIMPLIFICATION
@@ -194,8 +190,8 @@ static void simplifyMazePath() {
    * Using exact modular quarter-turn arithmetic: (dir(X) + 2 + dir(Y)) % 4.
    */
   while (s_mazePathLen >= 3 && s_mazePath[s_mazePathLen - 2] == 'B') {
-    const uint8_t a = turnCharToQuarterSteps(s_mazePath[s_mazePathLen - 3]);
-    const uint8_t b = turnCharToQuarterSteps(s_mazePath[s_mazePathLen - 1]);
+    const uint8_t a    = turnCharToQuarterSteps(s_mazePath[s_mazePathLen - 3]);
+    const uint8_t b    = turnCharToQuarterSteps(s_mazePath[s_mazePathLen - 1]);
     const char reduced = quarterStepsToTurnChar((uint8_t)((a + 2U + b) & 0x03U));
     s_mazePath[s_mazePathLen - 3] = reduced;
     s_mazePathLen -= 2;
@@ -215,14 +211,8 @@ static void recordMazeDecision(char moveChar) {
 }
 
 // ============================================================================
-//  INTERNAL HELPERS — SENSORS, WALL-CENTERING & TURN EXECUTION
+//  INTERNAL HELPERS — SENSORS, WALL-CENTERING & TIMED TURN EXECUTION
 // ============================================================================
-
-static float getMazeEncoderAvgMm() {
-  const float mmL = encoderTicksToMm((int32_t)sensors.encAbsLeft);
-  const float mmR = encoderTicksToMm((int32_t)sensors.encAbsRight);
-  return 0.5f * (mmL + mmR);
-}
 
 static bool isFrontOpen() {
   return (!sensors.usFrontValid || sensors.usFrontCm > MAZE_FRONT_STOP_CM + 8.0f);
@@ -243,43 +233,41 @@ static bool isAllSidesWideOpen() {
   return (fOpen && lOpen && rOpen);
 }
 
+static void resetStuckWatchdog(uint32_t nowMs) {
+  s_mazeStuckRefMs = nowMs;
+  s_mazeStuckRefCm = sensors.usFrontCm;
+}
+
 static void startMazeSettle(uint32_t nowMs, MazeSubState nextState) {
   brakeMotorsImmediate();
-  s_mazeState       = MAZE_STATE_SETTLE;
-  s_mazeAfterSettle = nextState;
+  s_mazeState        = MAZE_STATE_SETTLE;
+  s_mazeAfterSettle  = nextState;
   s_mazePhaseStartMs = nowMs;
 }
 
 static void startMazeTurn(char moveChar, uint32_t nowMs) {
   if (moveChar == 'S') {
-    // Straight through junction: clear the full 35 cm opening before next decision
-    s_mazeSegmentStartMm = getMazeEncoderAvgMm();
-    s_mazeClearTargetMm  = MAZE_POST_STRAIGHT_CLR_MM;
-    s_mazeJustTurned     = true;
-    s_mazeState          = MAZE_STATE_ADVANCE;
-    s_mazeLastMoveMs     = nowMs;
-    s_mazeLastTickSum    = sensors.encAbsLeft + sensors.encAbsRight;
+    // Straight through junction: ignore side opening until cleared completely
+    s_mazeClearUntilMs = nowMs + MAZE_POST_STRAIGHT_CLR_MS;
+    s_mazeState        = MAZE_STATE_ADVANCE;
+    resetStuckWatchdog(nowMs);
     return;
   }
 
   if (moveChar == 'L') {
-    s_mazeTurnDir         = -1;
-    s_mazeTurnTargetTicks = MAZE_TURN_90_TICKS;
+    s_mazeTurnDir        = -1;
+    s_mazeTurnDurationMs = MAZE_TURN_90_MS;
   } else if (moveChar == 'R') {
-    s_mazeTurnDir         = 1;
-    s_mazeTurnTargetTicks = MAZE_TURN_90_TICKS;
+    s_mazeTurnDir        = 1;
+    s_mazeTurnDurationMs = MAZE_TURN_90_MS;
   } else {
-    // 'B' = 180 deg U-turn (turn toward whichever side has slightly more room)
-    s_mazeTurnDir         = (sensors.usLeftCm > sensors.usRightCm) ? -1 : 1;
-    s_mazeTurnTargetTicks = MAZE_TURN_180_TICKS;
+    // 'B' = 180 deg U-turn (pivot toward whichever side has slightly more room)
+    s_mazeTurnDir        = (sensors.usLeftCm > sensors.usRightCm) ? -1 : 1;
+    s_mazeTurnDurationMs = MAZE_TURN_180_MS;
   }
 
-  // Bank total distance before resetting segment encoders for exact turn ticks
-  s_mazeTotalDistMm += getMazeEncoderAvgMm();
-  resetEncoders();
-  s_mazeSegmentStartMm = 0.0f;
-  s_mazePhaseStartMs   = nowMs;
-  s_mazeState          = MAZE_STATE_TURN;
+  s_mazePhaseStartMs = nowMs;
+  s_mazeState        = MAZE_STATE_TURN;
 
   const int turnL = (int)s_mazeTurnDir * MAZE_TURN_PWM;
   const int turnR = -(int)s_mazeTurnDir * MAZE_TURN_PWM;
@@ -362,20 +350,14 @@ void printSavedMazePaths() {
 }
 
 void initMazeMode(uint32_t nowMs) {
-  s_mazeState          = MAZE_STATE_ADVANCE;
-  s_mazeAfterSettle    = MAZE_STATE_DECIDE;
-  s_mazeStartMs        = nowMs;
-  s_mazePhaseStartMs   = nowMs;
-  s_mazeGoalOpenMs     = 0;
-  s_mazeLastMoveMs     = nowMs;
-  s_mazeLastTickSum    = 0;
+  s_mazeState        = MAZE_STATE_ADVANCE;
+  s_mazeAfterSettle  = MAZE_STATE_DECIDE;
+  s_mazeStartMs      = nowMs;
+  s_mazePhaseStartMs = nowMs;
+  s_mazeGoalOpenMs   = 0;
+  s_mazeClearUntilMs = 0;
+  resetStuckWatchdog(nowMs);
 
-  s_mazeTotalDistMm    = 0.0f;
-  s_mazeSegmentStartMm = 0.0f;
-  s_mazePullinStartMm  = 0.0f;
-  s_mazeJustTurned     = false;
-
-  resetEncoders();
   setMotorSlewStep(MAZE_SLEW_STEP);
 
   // Preserve Sudden Death Grip-Lock if carrying the 20 g load out of Loading Zone
@@ -386,7 +368,7 @@ void initMazeMode(uint32_t nowMs) {
   // Automatically select REPLAY if an optimized path exists in NVS for this lane
   s_mazeReplayMode = loadMazePathFromNvs(robot.lane);
 
-  Serial.print(F("[MAZE] STARTED | Mode: "));
+  Serial.print(F("[MAZE] STARTED (Encoder-Free) | Mode: "));
   Serial.print(s_mazeReplayMode ? F("REPLAY (NVS)") : F("LEARN (Wall-Follow)"));
   Serial.print(F(" | Lane: "));
   Serial.print(robot.lane == LANE_A ? F("LANE_A (Left-Hand)") : F("LANE_B (Right-Hand)"));
@@ -411,11 +393,8 @@ void runMaze(uint32_t nowMs) {
     return;
   }
 
-  const float segDistMm = getMazeEncoderAvgMm() - s_mazeSegmentStartMm;
-  const float cumDistMm = s_mazeTotalDistMm + getMazeEncoderAvgMm();
-
   // --- Goal / Loading Zone / Exit Detection (sustained open space on F, L, R) ---
-  if (cumDistMm >= MAZE_MIN_GOAL_DIST_MM &&
+  if ((nowMs - s_mazeStartMs >= MAZE_MIN_GOAL_TIME_MS) &&
       (s_mazeState == MAZE_STATE_ADVANCE || s_mazeState == MAZE_STATE_PULLIN)) {
     if (isAllSidesWideOpen()) {
       if (s_mazeGoalOpenMs == 0) {
@@ -434,12 +413,11 @@ void runMaze(uint32_t nowMs) {
   // --- Non-Blocking State Machine ---
   switch (s_mazeState) {
     case MAZE_STATE_ADVANCE: {
-      // Anti-stuck watchdog (protects motors if wedged against a maze wall)
-      const uint32_t tickSum = sensors.encAbsLeft + sensors.encAbsRight;
-      if (tickSum >= s_mazeLastTickSum + 2UL) {
-        s_mazeLastTickSum = tickSum;
-        s_mazeLastMoveMs  = nowMs;
-      } else if (nowMs - s_mazeLastMoveMs >= MAZE_STUCK_TIMEOUT_MS) {
+      // Ultrasonic anti-stuck watchdog (protects motors if wedged against a wall)
+      if (!sensors.usFrontValid || sensors.usFrontCm > 120.0f ||
+          fabsf(sensors.usFrontCm - s_mazeStuckRefCm) >= MAZE_STUCK_MIN_DELTA_CM) {
+        resetStuckWatchdog(nowMs);
+      } else if (nowMs - s_mazeStuckRefMs >= MAZE_STUCK_TIMEOUT_MS) {
         finishMazeSafe(nowMs, false, "MAZE_STUCK_FAILSAFE");
         return;
       }
@@ -450,27 +428,20 @@ void runMaze(uint32_t nowMs) {
         return;
       }
 
-      // Clear post-turn / post-straight lockout once past the current 35 cm opening
-      if (s_mazeJustTurned && segDistMm >= s_mazeClearTargetMm) {
-        s_mazeJustTurned = false;
-      }
-
-      // 2. Side opening / junction detection — IDENTICAL geometry trigger in both
-      //    Learn and Replay so every recorded node matches 1-to-1 on Replay!
-      if (!s_mazeJustTurned) {
-        const bool anySideOpen = (isLeftOpen() || isRightOpen());
-        if (anySideOpen) {
-          s_mazePullinStartMm = getMazeEncoderAvgMm();
-          s_mazeState         = MAZE_STATE_PULLIN;
+      // 2. Side opening / junction detection (after post-turn/straight clear window)
+      //    IDENTICAL trigger in Learn and Replay so recorded nodes match 1-to-1!
+      const bool clearDone = (s_mazeClearUntilMs == 0 || (int32_t)(nowMs - s_mazeClearUntilMs) >= 0);
+      if (clearDone) {
+        s_mazeClearUntilMs = 0;
+        if (isLeftOpen() || isRightOpen()) {
+          s_mazePhaseStartMs = nowMs;
+          s_mazeState        = MAZE_STATE_PULLIN;
           driveCorridorWallCentered();
           return;
         }
       }
 
       // 3. Pure straight walled corridor: advance smoothly with wall-centering P-control
-      if (segDistMm >= MAZE_CELL_MM) {
-        s_mazeSegmentStartMm = getMazeEncoderAvgMm();
-      }
       driveCorridorWallCentered();
       break;
     }
@@ -481,7 +452,7 @@ void runMaze(uint32_t nowMs) {
         startMazeSettle(nowMs, MAZE_STATE_DECIDE);
         return;
       }
-      if (getMazeEncoderAvgMm() - s_mazePullinStartMm >= MAZE_JUNCTION_PULLIN_MM) {
+      if (nowMs - s_mazePhaseStartMs >= MAZE_JUNCTION_PULLIN_MS) {
         startMazeSettle(nowMs, MAZE_STATE_DECIDE);
         return;
       }
@@ -493,6 +464,9 @@ void runMaze(uint32_t nowMs) {
       brakeMotorsImmediate();
       if (nowMs - s_mazePhaseStartMs >= MAZE_SETTLE_MS) {
         s_mazeState = s_mazeAfterSettle;
+        if (s_mazeState == MAZE_STATE_ADVANCE) {
+          resetStuckWatchdog(nowMs);
+        }
       }
       break;
     }
@@ -533,9 +507,6 @@ void runMaze(uint32_t nowMs) {
           else if (lOpen) moveChar = 'L';
           else            moveChar = 'B';
         }
-
-        // Log decision only at real junctions or dead-ends (not forced single corners
-        // wait: logging all decisions makes Replay deterministic at every corner/junction!)
         recordMazeDecision(moveChar);
       }
 
@@ -551,25 +522,10 @@ void runMaze(uint32_t nowMs) {
     }
 
     case MAZE_STATE_TURN: {
-      const uint32_t avgTicks = (sensors.encAbsLeft + sensors.encAbsRight) / 2UL;
-      if (avgTicks >= s_mazeTurnTargetTicks) {
-        // Turn complete: reset segment odometer, brief settle, then advance!
-        resetEncoders();
-        s_mazeSegmentStartMm = 0.0f;
-        s_mazeClearTargetMm  = MAZE_POST_TURN_CLEAR_MM;
-        s_mazeJustTurned     = true;
-        s_mazeLastMoveMs     = nowMs;
-        s_mazeLastTickSum    = 0;
+      if (nowMs - s_mazePhaseStartMs >= s_mazeTurnDurationMs) {
+        // Turn complete: settle for fresh pings, then clear opening on advance!
+        s_mazeClearUntilMs = nowMs + MAZE_SETTLE_MS + MAZE_POST_TURN_CLEAR_MS;
         startMazeSettle(nowMs, MAZE_STATE_ADVANCE);
-        return;
-      }
-
-      // Guard against stalled turn or disconnected encoder
-      if (nowMs - s_mazePhaseStartMs >= MAZE_TURN_TIMEOUT_MS) {
-        Serial.println(F("[MAZE] Turn timeout -> braking and re-evaluating."));
-        resetEncoders();
-        s_mazeSegmentStartMm = 0.0f;
-        startMazeSettle(nowMs, MAZE_STATE_DECIDE);
         return;
       }
 

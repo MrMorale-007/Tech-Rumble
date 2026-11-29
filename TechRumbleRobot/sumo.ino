@@ -147,7 +147,6 @@ static void enterSumoSearch(uint32_t nowMs) {
   s_sumoState        = SUMO_STATE_SEARCH_SPIN;
   s_sumoPhaseStartMs = nowMs;
   s_sumoFrontLostMs  = 0;
-  resetEncoders();
 }
 
 static void enterSumoAlign(int8_t dir, uint32_t nowMs) {
@@ -182,7 +181,6 @@ void initCombatSumoMode(uint32_t nowMs) {
   s_sumoSearchCycle      = 0;
 
   stopMotorsImmediate();
-  resetEncoders();
   setMotorSlewStep(SUMO_SLEW_STEP);
 
   // Stow arm into safe compact profile before any combat motion!

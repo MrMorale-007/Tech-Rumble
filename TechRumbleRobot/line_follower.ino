@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  Tech Rumble 2 — Fully Autonomous 3-IR Line Follower
+ *  Tech Rumble 2 — Fully Autonomous 3-IR Line Follower (Encoder-Free)
  *  File: TechRumbleRobot/line_follower.ino
  *
  *  STRICT HARDWARE ISOLATION & RULE 4 COMPLIANCE:
@@ -16,10 +16,10 @@
  *            25 mm black line (386.1 cm total), mirrored Lane A / Lane B.
  *   - 90 deg sharp corner & 2 x 45 deg zig-zag: dynamic curve slowdown +
  *     lastLineDir pivot recovery without whipping the 20 g Sudden Death load.
- *   - 5 cm line gap: encoder-measured straight coast bridge (~85 mm max)
+ *   - 5 cm line gap: non-blocking timed straight bridge (LF_GAP_BRIDGE_MAX_MS)
  *     when line disappears from straight tracking before triggering recovery.
  *   - 24 x 2.5 cm End Bars (both ends): debounced 111 detection after
- *     start-bar clearance (> 150 mm):
+ *     start-bar clearance (LF_START_IGNORE_MS):
  *       * STAGE_KNOCKOUT: pulls cleanly into Changing Mode Zone, brakes,
  *                         and hands off to MODE_IDLE_SAFE.
  *       * STAGE_GROUP:    brakes cleanly at far/home End Bar and hands off
@@ -28,33 +28,33 @@
  */
 
 // ============================================================================
-//  EASILY TUNABLE PID, SPEED & ARENA CONSTANTS
+//  EASILY TUNABLE PID, SPEED & TIMING CONSTANTS
 // ============================================================================
 
 // PID Gains (weighted 3-IR error range: -2.0 .. +2.0)
-static const float    LF_KP                    = 52.0f;   // Proportional steering gain
-static const float    LF_KI                    = 0.8f;    // Integral gain (clamped anti-windup)
-static const float    LF_KD                    = 14.0f;   // Derivative damping (tames 45 deg zig-zag)
-static const float    LF_INTEGRAL_MAX          = 25.0f;   // Anti-windup integral clamp
+static const float    LF_KP                     = 52.0f;   // Proportional steering gain
+static const float    LF_KI                     = 0.8f;    // Integral gain (clamped anti-windup)
+static const float    LF_KD                     = 14.0f;   // Derivative damping (tames 45 deg zig-zag)
+static const float    LF_INTEGRAL_MAX           = 25.0f;   // Anti-windup integral clamp
 
 // Speed Caps & Slew-Rate (Sudden Death 20 g load stability — Rule 3.2!)
-static const int      LF_BASE_PWM              = 135;     // Nominal straightaway cruise PWM
-static const int      LF_MIN_CRUISE_PWM        = 85;      // Minimum forward base PWM on tight turns
-static const int      LF_MAX_PWM               = 175;     // Hard speed ceiling (protects 20 g load)
-static const int      LF_CURVE_SLOWDOWN_PER_ERR = 20;     // Base PWM reduction per unit |error|
-static const int      LF_GAP_BRIDGE_PWM        = 115;     // Steady straight PWM across 5 cm gap
-static const int      LF_PIVOT_PWM             = 125;     // Controlled in-place pivot for 90/45 deg
-static const int      LF_CMZ_PULLIN_PWM        = 105;     // Gentle creep into Knockout CMZ
-static const int      LF_SLEW_STEP             = 16;      // Gentle ramp (PWM per 10 ms) for 20 g load
+static const int      LF_BASE_PWM               = 135;     // Nominal straightaway cruise PWM
+static const int      LF_MIN_CRUISE_PWM         = 85;      // Minimum forward base PWM on tight turns
+static const int      LF_MAX_PWM                = 175;     // Hard speed ceiling (protects 20 g load)
+static const int      LF_CURVE_SLOWDOWN_PER_ERR = 20;      // Base PWM reduction per unit |error|
+static const int      LF_GAP_BRIDGE_PWM         = 115;     // Steady straight PWM across 5 cm gap
+static const int      LF_PIVOT_PWM              = 125;     // Controlled in-place pivot for 90/45 deg
+static const int      LF_CMZ_PULLIN_PWM         = 105;     // Gentle creep into Knockout CMZ
+static const int      LF_SLEW_STEP              = 16;      // Gentle ramp (PWM per 10 ms) for 20 g load
 
-// Arena Geometry & Timing Thresholds (mm / ms)
-static const uint32_t LF_PID_INTERVAL_MS       = 20UL;    // 50 Hz PID control update
-static const float    LF_START_IGNORE_MM       = 150.0f;  // Ignore start End Bar for first 15 cm
-static const uint32_t LF_END_BAR_DEBOUNCE_MS   = 45UL;    // Continuous 111 duration for real 24 cm bar
-static const float    LF_GAP_BRIDGE_MAX_MM     = 85.0f;   // Covers 50 mm line gap + sensor margin
-static const float    LF_CMZ_PULLIN_MM         = 120.0f;  // Pull into 30x40 cm Knockout CMZ past bar
-static const uint32_t LF_LOST_LINE_TIMEOUT_MS  = 1800UL;  // Ring-Out fail-safe if line not reacquired
-static const uint32_t LF_MAX_RUN_TIMEOUT_MS    = 180000UL;// 3 min run safety cap (< 5 min match limit)
+// Arena Timing Thresholds (ms — bench-tune for your battery voltage & wheel RPM)
+static const uint32_t LF_PID_INTERVAL_MS        = 20UL;    // 50 Hz PID control update
+static const uint32_t LF_START_IGNORE_MS        = 900UL;   // Ignore start End Bar for first 0.9 s
+static const uint32_t LF_END_BAR_DEBOUNCE_MS    = 45UL;    // Continuous 111 duration for real 24 cm bar
+static const uint32_t LF_GAP_BRIDGE_MAX_MS      = 380UL;   // Timed straight bridge across 5 cm line gap
+static const uint32_t LF_CMZ_PULLIN_MS          = 550UL;   // Pull into 30x40 cm Knockout CMZ past bar
+static const uint32_t LF_LOST_LINE_TIMEOUT_MS   = 1800UL;  // Ring-Out fail-safe if line not reacquired
+static const uint32_t LF_MAX_RUN_TIMEOUT_MS     = 180000UL;// 3 min run safety cap (< 5 min match limit)
 
 // ============================================================================
 //  INTERNAL LINE FOLLOWER STATE MACHINE
@@ -62,36 +62,28 @@ static const uint32_t LF_MAX_RUN_TIMEOUT_MS    = 180000UL;// 3 min run safety ca
 
 enum LfSubState : uint8_t {
   LF_STATE_FOLLOW       = 0,  // Normal 3-IR weighted PID line tracking
-  LF_STATE_GAP_BRIDGE   = 1,  // Straight encoder-measured crossing of 5 cm line gap
+  LF_STATE_GAP_BRIDGE   = 1,  // Timed straight crossing of 5 cm line gap
   LF_STATE_RECOVER_TURN = 2,  // Sharp 90 deg / 45 deg corner pivot using lastLineDir
   LF_STATE_CMZ_PULLIN   = 3   // Knockout Stage: brief straight pull-in into CMZ after End Bar
 };
 
-static LfSubState s_lfState            = LF_STATE_FOLLOW;
-static uint32_t   s_lfStartMs          = 0;
-static uint32_t   s_lfLastPidMs        = 0;
-static uint32_t   s_lfAllBlackStartMs  = 0;
-static uint32_t   s_lfRecoverStartMs   = 0;
+static LfSubState s_lfState           = LF_STATE_FOLLOW;
+static uint32_t   s_lfStartMs         = 0;
+static uint32_t   s_lfLastPidMs       = 0;
+static uint32_t   s_lfAllBlackStartMs = 0;
+static uint32_t   s_lfRecoverStartMs  = 0;
+static uint32_t   s_lfGapStartMs      = 0;
+static uint32_t   s_lfCmzStartMs      = 0;
 
-static float      s_lfPrevError        = 0.0f;
-static float      s_lfIntegral         = 0.0f;
-static float      s_lfLastValidError   = 0.0f;
-static int8_t     s_lfLastLineDir      = 1;     // -1 = line last seen Left, +1 = Right
-static bool       s_lfClearedStartBar  = false;
-
-static float      s_lfGapStartMm       = 0.0f;
-static float      s_lfCmzStartMm       = 0.0f;
+static float      s_lfPrevError       = 0.0f;
+static float      s_lfIntegral        = 0.0f;
+static float      s_lfLastValidError  = 0.0f;
+static int8_t     s_lfLastLineDir     = 1;     // -1 = line last seen Left, +1 = Right
+static bool       s_lfClearedStartBar = false;
 
 // ============================================================================
 //  INTERNAL HELPERS
 // ============================================================================
-
-static float getAverageTravelMm() {
-  // Average unsigned encoder distance across both sides (robust to turns)
-  const float mmL = encoderTicksToMm((int32_t)sensors.encAbsLeft);
-  const float mmR = encoderTicksToMm((int32_t)sensors.encAbsRight);
-  return 0.5f * (mmL + mmR);
-}
 
 static bool computeWeightedLineError(uint8_t mask, float &outErr) {
   // bit2 = Left, bit1 = Center, bit0 = Right (1 = black line)
@@ -164,6 +156,8 @@ void initLineFollowerMode(uint32_t nowMs) {
   s_lfLastPidMs       = nowMs;
   s_lfAllBlackStartMs = 0;
   s_lfRecoverStartMs  = 0;
+  s_lfGapStartMs      = 0;
+  s_lfCmzStartMs      = 0;
 
   s_lfPrevError       = 0.0f;
   s_lfIntegral        = 0.0f;
@@ -172,10 +166,6 @@ void initLineFollowerMode(uint32_t nowMs) {
   s_lfLastLineDir     = (robot.lane == LANE_A) ? -1 : 1;
   s_lfClearedStartBar = false;
 
-  s_lfGapStartMm      = 0.0f;
-  s_lfCmzStartMm      = 0.0f;
-
-  resetEncoders();
   setMotorSlewStep(LF_SLEW_STEP);
 
   // If carrying the 20 g load, ensure Sudden Death Grip-Lock remains active
@@ -202,17 +192,16 @@ void runLineFollower(uint32_t nowMs) {
     return;
   }
 
-  const uint8_t mask     = sensors.irMask;
-  const float   travelMm = getAverageTravelMm();
+  const uint8_t mask = sensors.irMask;
 
   // Wait until we have left the start End Bar before enabling End-Bar stop
-  if (!s_lfClearedStartBar && travelMm >= LF_START_IGNORE_MM && mask != 0b111) {
+  if (!s_lfClearedStartBar && (nowMs - s_lfStartMs >= LF_START_IGNORE_MS) && mask != 0b111) {
     s_lfClearedStartBar = true;
   }
 
   // --- Sub-State: Knockout Stage Changing Mode Zone Pull-In ---
   if (s_lfState == LF_STATE_CMZ_PULLIN) {
-    if (travelMm - s_lfCmzStartMm >= LF_CMZ_PULLIN_MM) {
+    if (nowMs - s_lfCmzStartMs >= LF_CMZ_PULLIN_MS) {
       finishLineFollowerSafe(nowMs, "LF_KNOCKOUT_CMZ_ARRIVED");
     } else {
       setMotorTarget(LF_CMZ_PULLIN_PWM, LF_CMZ_PULLIN_PWM);
@@ -229,7 +218,7 @@ void runLineFollower(uint32_t nowMs) {
         // Confirmed 24 x 2.5 cm End Bar!
         if (robot.stage == STAGE_KNOCKOUT) {
           s_lfState      = LF_STATE_CMZ_PULLIN;
-          s_lfCmzStartMm = travelMm;
+          s_lfCmzStartMs = nowMs;
           Serial.println(F("[LF] Knockout End Bar detected -> pulling into CMZ..."));
           setMotorTarget(LF_CMZ_PULLIN_PWM, LF_CMZ_PULLIN_PWM);
         } else {
@@ -266,7 +255,7 @@ void runLineFollower(uint32_t nowMs) {
     // If we were tracking straight (|lastValidError| <= 0.5), assume 5 cm line gap first!
     if (fabsf(s_lfLastValidError) <= 0.5f) {
       s_lfState      = LF_STATE_GAP_BRIDGE;
-      s_lfGapStartMm = travelMm;
+      s_lfGapStartMs = nowMs;
       setMotorTarget(LF_GAP_BRIDGE_PWM, LF_GAP_BRIDGE_PWM);
       return;
     }
@@ -276,14 +265,14 @@ void runLineFollower(uint32_t nowMs) {
   }
 
   if (s_lfState == LF_STATE_GAP_BRIDGE) {
-    if (travelMm - s_lfGapStartMm < LF_GAP_BRIDGE_MAX_MM) {
+    if (nowMs - s_lfGapStartMs < LF_GAP_BRIDGE_MAX_MS) {
       setMotorTarget(LF_GAP_BRIDGE_PWM, LF_GAP_BRIDGE_PWM);
       return;
     }
-    // Exceeded 85 mm without finding line -> transition to lost-line pivot recovery
+    // Timed bridge expired without finding line -> transition to lost-line pivot recovery
     s_lfState          = LF_STATE_RECOVER_TURN;
     s_lfRecoverStartMs = nowMs;
-    Serial.println(F("[LF] Gap bridge exceeded 85 mm -> entering pivot recovery."));
+    Serial.println(F("[LF] Gap bridge timer elapsed -> entering pivot recovery."));
   }
 
   // --- Sub-State: Sharp Corner / Lost-Line Pivot Recovery + Ring-Out Fail-Safe ---

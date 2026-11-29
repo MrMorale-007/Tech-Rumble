@@ -5,22 +5,24 @@
  *
  *  STRICT HARDWARE ISOLATION:
  *   - ALL GPIO definitions, ESP32 Core 2.0.17 LEDC PWM setup, motor control,
- *     servo interpolation & 50 cm height clamps, HC-SR04 non-blocking ISRs,
- *     TCRT5000 ADC1 IR reads, 20-slot wheel encoder ISRs, grip switch debounce,
- *     Status LED patterns, and Serial bench-test helpers live strictly here.
+ *     servo interpolation & 50 cm height clamps, 3-channel independent HC-SR04
+ *     non-blocking ISRs, TCRT5000 ADC1 IR reads, grip switch debounce, Status
+ *     LED patterns, and Serial bench-test helpers live strictly here.
  *   - Zero GPIO/PWM/ISR code is permitted in any other .ino tab.
  *
- *  PINOUT LOCKED TO CONTEXT.MD (30-Pin ESP32 DevKit V1 Safe):
+ *  PINOUT LOCKED TO CONTEXT.MD (38-Pin ESP32 DevKit V1 — 30-Pin Compatible):
  *   - GPIO 1/3 (UART0) untouched for USB Serial debugging/uploading.
- *   - GPIO 12 (MTDI) untouched to avoid flash-voltage bootloop.
+ *   - GPIO 0 (BOOT), GPIO 12 (MTDI), GPIO 6–11 (SPI Flash), and GPIO 15 untouched.
  *   - ADC1 ONLY (GPIO 36/39/34) for IR sensors (Bluetooth blocks ADC2!).
  *   - Zero boot-glitch pins on all 4 MG996R servos (GPIO 16/17/21/22).
+ *   - 3 FULLY INDEPENDENT HC-SR04 TRIG pins (5, 18, 19) for zero crosstalk!
  *   - MANDATORY 1k/2k voltage dividers on all 3 HC-SR04 ECHO pins (5V -> 3.33V).
+ *   - No wheel encoders fitted.
  * ============================================================================
  */
 
 // ============================================================================
-//  1. LOCKED GPIO PIN DEFINITIONS (30-Pin ESP32 DevKit V1)
+//  1. LOCKED GPIO PIN DEFINITIONS (38-Pin ESP32 DevKit V1)
 // ============================================================================
 
 // Drive Motors: 4x JGA25-370 via 2x L298N (Front/Rear split: #1=Front FL+FR, #2=Rear RL+RR;
@@ -44,16 +46,13 @@
 #define PIN_IR_CENTER       39   // VN (ADC1_CH3)
 #define PIN_IR_RIGHT        34   //    (ADC1_CH6)
 
-// Ultrasonics: 3x HC-SR04 (1k/2k voltage dividers MANDATORY on ECHO pins!)
-#define PIN_US_FRONT_ECHO   35   // Input-only, ISR CHANGE
-#define PIN_US_LEFT_ECHO    32   // ISR CHANGE
-#define PIN_US_RIGHT_ECHO   33   // ISR CHANGE
+// Ultrasonics: 3x HC-SR04 (Dedicated TRIG per sensor + 1k/2k dividers on ECHO!)
 #define PIN_US_FRONT_TRIG    5   // Dedicated Front trigger
-#define PIN_US_SIDE_TRIG    15   // Shared Left+Right trigger (180 deg opposed across chassis)
-
-// Wheel Encoders: 2x 20-Slot Optical Encoders (ISR RISING)
-#define PIN_ENC_LEFT        18
-#define PIN_ENC_RIGHT       19
+#define PIN_US_FRONT_ECHO   35   // Input-only, ISR CHANGE (1k/2k divider!)
+#define PIN_US_LEFT_TRIG    18   // Dedicated Left trigger (zero crosstalk!)
+#define PIN_US_LEFT_ECHO    32   // ISR CHANGE (1k/2k divider!)
+#define PIN_US_RIGHT_TRIG   19   // Dedicated Right trigger (zero crosstalk!)
+#define PIN_US_RIGHT_ECHO   33   // ISR CHANGE (1k/2k divider!)
 
 // Grip Load Microswitch (INPUT_PULLUP, Active LOW when 20 g load is held)
 #define PIN_GRIP_SWITCH      4
@@ -80,35 +79,35 @@
 #define LEDC_SERVO_RES_BITS   16
 
 // ============================================================================
-//  3. CALIBRATION CONSTANTS (Verify & update during Step 1 bench tests)
+//  3. CALIBRATION CONSTANTS (Verify & update during bench bring-up)
 // ============================================================================
 
 // Motor polarity flags (flip to true if a side runs backward during bench test 'm')
-static const bool MOTOR_L_INVERT       = false;
-static const bool MOTOR_R_INVERT       = false;
-static const int  MOTOR_PWM_MAX        = 255;
-static const int  MOTOR_DEADBAND_PWM   = 25;    // Below this, JGA25-370 stalls; clamp to 0
-static const uint32_t MOTOR_SLEW_MS    = 10UL;  // Slew-rate update interval
-static int        s_motorSlewStep      = 20;    // Max PWM change per 10 ms (smooth for 20 g load)
+static const bool     MOTOR_L_INVERT     = false;
+static const bool     MOTOR_R_INVERT     = false;
+static const int      MOTOR_PWM_MAX      = 255;
+static const int      MOTOR_DEADBAND_PWM = 25;    // Below this, JGA25-370 stalls; clamp to 0
+static const uint32_t MOTOR_SLEW_MS      = 10UL;  // Slew-rate update interval
+static int            s_motorSlewStep    = 20;    // Max PWM change per 10 ms (smooth for 20 g load)
 
 // MG996R PWM pulse bounds (microseconds)
-static const float SERVO_MIN_US        = 500.0f;
-static const float SERVO_MAX_US        = 2500.0f;
-static const uint32_t SERVO_STEP_MS    = 20UL;  // 50 Hz servo interpolation frame
-static const float SERVO_MAX_DEG_STEP  = 2.0f;  // ~100 deg/s smooth speed (no load whip!)
+static const float    SERVO_MIN_US       = 500.0f;
+static const float    SERVO_MAX_US       = 2500.0f;
+static const uint32_t SERVO_STEP_MS      = 20UL;  // 50 Hz servo interpolation frame
+static const float    SERVO_MAX_DEG_STEP = 2.0f;  // ~100 deg/s smooth speed (no load whip!)
 
 // HARD SERVO LIMITS — ENFORCES RULE 2 (MAX 50 CM VERTICAL HEIGHT AT ALL TIMES)
 // Bench-verify with a tape measure before competition and tighten if needed!
-static const float SERVO_LIMIT_MIN[4]  = {  15.0f,  20.0f,  25.0f,  30.0f }; // Base, Shld, Elb, Grip
-static const float SERVO_LIMIT_MAX[4]  = { 165.0f, 135.0f, 145.0f, 125.0f }; // Shld/Elb capped <= 50cm
-static const float ARM_HEIGHT_SUM_MAX  = 240.0f; // Extra envelope cap on (shoulder + elbow)
+static const float SERVO_LIMIT_MIN[4] = {  15.0f,  20.0f,  25.0f,  30.0f }; // Base, Shld, Elb, Grip
+static const float SERVO_LIMIT_MAX[4] = { 165.0f, 135.0f, 145.0f, 125.0f }; // Shld/Elb capped <= 50cm
+static const float ARM_HEIGHT_SUM_MAX = 240.0f; // Extra envelope cap on (shoulder + elbow)
 
 // Gripper calibrated endpoints (bench-tune using Serial 'a 3 <deg>')
-static const float GRIPPER_OPEN_DEG    = 40.0f;
-static const float GRIPPER_CLOSED_DEG  = 115.0f;
+static const float GRIPPER_OPEN_DEG   = 40.0f;
+static const float GRIPPER_CLOSED_DEG = 115.0f;
 
 // Named Arm Poses: { Base, Shoulder, Elbow, Gripper }
-// NOTE: Gripper angle in poses is NOT forced open if gripLockActive == true!
+// NOTE: Gripper angle in poses is NOT forced open or crushed if gripLockActive == true!
 static const float ARM_POSES[5][4] = {
   { 90.0f,  35.0f,  55.0f, GRIPPER_OPEN_DEG   }, // POSE_HOME_STOW
   { 90.0f,  85.0f,  75.0f, GRIPPER_OPEN_DEG   }, // POSE_PICKUP_READY
@@ -117,26 +116,20 @@ static const float ARM_POSES[5][4] = {
   { 90.0f,  45.0f,  60.0f, GRIPPER_CLOSED_DEG }  // POSE_COMBAT_TUCK (low-CG, load off deck)
 };
 
-// Wheel geometry from CAD (65 mm nominal tire, 68 mm actual OD, 20-slot disc)
-static const float    WHEEL_OD_MM          = 68.0f;
-static const uint16_t ENCODER_SLOTS        = 20;
-static const float    WHEEL_MM_PER_TICK    = (3.14159265f * WHEEL_OD_MM) / (float)ENCODER_SLOTS;
-static const uint32_t ENC_GLITCH_FILTER_US = 1500UL; // Rejects optical bounce (< 1.5 ms)
-
-// HC-SR04 non-blocking ultrasonic timing
-static const uint32_t US_PING_INTERVAL_MS  = 35UL;   // Alternating Front <-> Sides
-static const uint32_t US_ECHO_MIN_US       = 120UL;  // ~2 cm minimum valid echo
-static const uint32_t US_ECHO_MAX_US       = 23200UL;// ~400 cm maximum valid echo
-static const uint32_t US_STALE_TIMEOUT_MS  = 160UL;  // Mark invalid if no echo within 2 cycles
-static const float    US_MAX_RANGE_CM      = 400.0f;
+// HC-SR04 non-blocking 3-phase round-robin ultrasonic timing (zero crosstalk!)
+static const uint32_t US_PING_INTERVAL_MS   = 25UL;   // Front -> Left -> Right (each updates ~13.3 Hz)
+static const uint32_t US_ECHO_MIN_US        = 120UL;  // ~2 cm minimum valid echo
+static const uint32_t US_ECHO_MAX_US        = 23200UL;// ~400 cm maximum valid echo
+static const uint32_t US_STALE_TIMEOUT_MS   = 220UL;  // Mark invalid if no echo within ~3 cycles
+static const float    US_MAX_RANGE_CM       = 400.0f;
 
 // TCRT5000 IR configuration (matte white board, 25 mm black line)
-static const bool     IR_BLACK_IS_HIGH     = true;   // Set false if module outputs LOW on black
-static const uint32_t IR_SAMPLE_INTERVAL_MS = 5UL;   // 200 Hz sampling
-static uint16_t       s_irThresh[3]        = { 2000, 2000, 2000 }; // L, C, R (12-bit 0..4095)
+static const bool     IR_BLACK_IS_HIGH      = true;   // Set false if module outputs LOW on black
+static const uint32_t IR_SAMPLE_INTERVAL_MS = 5UL;    // 200 Hz sampling
+static uint16_t       s_irThresh[3]         = { 2000, 2000, 2000 }; // L, C, R (12-bit 0..4095)
 
 // Grip microswitch debounce
-static const uint32_t GRIP_DEBOUNCE_MS     = 40UL;
+static const uint32_t GRIP_DEBOUNCE_MS      = 40UL;
 
 // ============================================================================
 //  4. INTERNAL HARDWARE STATE & THREAD-SAFE ISR STRUCTURES
@@ -150,8 +143,6 @@ static int      s_motorTargetR  = 0;
 static int      s_motorCurrentL = 0;
 static int      s_motorCurrentR = 0;
 static uint32_t s_lastMotorMs   = 0;
-static volatile int8_t s_encDirL = 1;
-static volatile int8_t s_encDirR = 1;
 
 // --- Servos ---
 static const uint8_t SERVO_LEDC_CH[4] = {
@@ -177,19 +168,11 @@ struct UsChannelState {
   bool              valid;
 };
 
-static UsChannelState s_usFront = {};
-static UsChannelState s_usLeft  = {};
-static UsChannelState s_usRight = {};
+static UsChannelState s_usFront     = {};
+static UsChannelState s_usLeft      = {};
+static UsChannelState s_usRight     = {};
 static uint32_t       s_lastUsPingMs = 0;
-static uint8_t        s_usPingPhase  = 0; // 0 = Front, 1 = Left+Right simultaneous
-
-// --- Wheel Encoder ISRs ---
-static volatile int32_t  s_encSignedL   = 0;
-static volatile int32_t  s_encSignedR   = 0;
-static volatile uint32_t s_encAbsL      = 0;
-static volatile uint32_t s_encAbsR      = 0;
-static volatile uint32_t s_encLastUsL   = 0;
-static volatile uint32_t s_encLastUsR   = 0;
+static uint8_t        s_usPingPhase  = 0; // 0 = Front, 1 = Left, 2 = Right
 
 // --- IR Array ---
 static uint16_t s_irRaw[3]      = { 0, 0, 0 };
@@ -197,9 +180,9 @@ static uint8_t  s_irMask        = 0;
 static uint32_t s_lastIrMs      = 0;
 
 // --- Grip Switch Debouncer ---
-static bool     s_gripRawPrev     = false;
-static bool     s_gripDebounced   = false;
-static uint32_t s_gripDebounceMs  = 0;
+static bool     s_gripRawPrev    = false;
+static bool     s_gripDebounced  = false;
+static uint32_t s_gripDebounceMs = 0;
 
 // --- Status LED ---
 static uint32_t s_lastLedToggleMs = 0;
@@ -236,28 +219,6 @@ void IRAM_ATTR isrUsFrontEcho() { handleUsEchoIsr(s_usFront, PIN_US_FRONT_ECHO);
 void IRAM_ATTR isrUsLeftEcho()  { handleUsEchoIsr(s_usLeft,  PIN_US_LEFT_ECHO);  }
 void IRAM_ATTR isrUsRightEcho() { handleUsEchoIsr(s_usRight, PIN_US_RIGHT_ECHO); }
 
-void IRAM_ATTR isrEncLeft() {
-  const uint32_t nowUs = micros();
-  portENTER_CRITICAL_ISR(&s_hwMux);
-  if ((uint32_t)(nowUs - s_encLastUsL) >= ENC_GLITCH_FILTER_US) {
-    s_encLastUsL = nowUs;
-    s_encAbsL++;
-    s_encSignedL += s_encDirL;
-  }
-  portEXIT_CRITICAL_ISR(&s_hwMux);
-}
-
-void IRAM_ATTR isrEncRight() {
-  const uint32_t nowUs = micros();
-  portENTER_CRITICAL_ISR(&s_hwMux);
-  if ((uint32_t)(nowUs - s_encLastUsR) >= ENC_GLITCH_FILTER_US) {
-    s_encLastUsR = nowUs;
-    s_encAbsR++;
-    s_encSignedR += s_encDirR;
-  }
-  portEXIT_CRITICAL_ISR(&s_hwMux);
-}
-
 // ============================================================================
 //  6. INTERNAL MOTOR & SERVO LOW-LEVEL DRIVERS
 // ============================================================================
@@ -290,7 +251,7 @@ static void clampArmTargets() {
 }
 
 static void applyMotorSideRaw(uint8_t in1Pin, uint8_t in2Pin, uint8_t ledcCh,
-                              int pwm, bool invert, volatile int8_t &encDir) {
+                              int pwm, bool invert) {
   if (pwm > MOTOR_PWM_MAX)  pwm = MOTOR_PWM_MAX;
   if (pwm < -MOTOR_PWM_MAX) pwm = -MOTOR_PWM_MAX;
 
@@ -307,12 +268,10 @@ static void applyMotorSideRaw(uint8_t in1Pin, uint8_t in2Pin, uint8_t ledcCh,
     digitalWrite(in1Pin, HIGH);
     digitalWrite(in2Pin, LOW);
     ledcWrite(ledcCh, (uint32_t)signedCmd);
-    encDir = (pwm > 0) ? 1 : -1;
   } else {
     digitalWrite(in1Pin, LOW);
     digitalWrite(in2Pin, HIGH);
     ledcWrite(ledcCh, (uint32_t)(-signedCmd));
-    encDir = (pwm > 0) ? 1 : -1;
   }
 }
 
@@ -333,9 +292,9 @@ static void updateMotorsSlew(uint32_t nowMs) {
   else                               s_motorCurrentR  = s_motorTargetR;
 
   applyMotorSideRaw(PIN_MOTOR_L_IN1, PIN_MOTOR_L_IN2, LEDC_CH_MOTOR_L,
-                    s_motorCurrentL, MOTOR_L_INVERT, s_encDirL);
+                    s_motorCurrentL, MOTOR_L_INVERT);
   applyMotorSideRaw(PIN_MOTOR_R_IN1, PIN_MOTOR_R_IN2, LEDC_CH_MOTOR_R,
-                    s_motorCurrentR, MOTOR_R_INVERT, s_encDirR);
+                    s_motorCurrentR, MOTOR_R_INVERT);
 }
 
 static void updateServosSmooth(uint32_t nowMs) {
@@ -359,7 +318,7 @@ static void updateServosSmooth(uint32_t nowMs) {
 }
 
 // ============================================================================
-//  7. INTERNAL SENSOR SERVICING (Ultrasonics, IR Array, Grip Switch)
+//  7. INTERNAL SENSOR SERVICING (3-Channel Independent Ultrasonics, IR, Grip)
 // ============================================================================
 
 static float median3(float a, float b, float c) {
@@ -416,20 +375,25 @@ static void updateUltrasonics(uint32_t nowMs) {
   }
   s_lastUsPingMs = nowMs;
 
+  // Strictly sequential 3-phase round-robin (Front -> Left -> Right):
+  // Zero acoustic crosstalk in narrow 35 cm maze corridors!
   if (s_usPingPhase == 0) {
     portENTER_CRITICAL(&s_hwMux);
     s_usFront.inFlight = false;
     portEXIT_CRITICAL(&s_hwMux);
     triggerUsPin(PIN_US_FRONT_TRIG);
     s_usPingPhase = 1;
-  } else {
-    // Left and Right face 180 deg opposite across the chassis: simultaneous
-    // trigger gives time-aligned corridor centering (leftCm - rightCm).
+  } else if (s_usPingPhase == 1) {
     portENTER_CRITICAL(&s_hwMux);
-    s_usLeft.inFlight  = false;
+    s_usLeft.inFlight = false;
+    portEXIT_CRITICAL(&s_hwMux);
+    triggerUsPin(PIN_US_LEFT_TRIG);
+    s_usPingPhase = 2;
+  } else {
+    portENTER_CRITICAL(&s_hwMux);
     s_usRight.inFlight = false;
     portEXIT_CRITICAL(&s_hwMux);
-    triggerUsPin(PIN_US_SIDE_TRIG);
+    triggerUsPin(PIN_US_RIGHT_TRIG);
     s_usPingPhase = 0;
   }
 }
@@ -480,15 +444,15 @@ static void updateBenchMotorSequence(uint32_t nowMs) {
 
   switch (s_motorTestStep) {
     case 2:
-      Serial.println(F("[BENCH] Left motors REVERSE (PWM -120)..."));
+      Serial.println(F("[BENCH] Left motors (FL+RL) REVERSE (PWM -120)..."));
       setMotorTarget(-120, 0);
       break;
     case 3:
-      Serial.println(F("[BENCH] Right motors FORWARD (PWM +120)..."));
+      Serial.println(F("[BENCH] Right motors (FR+RR) FORWARD (PWM +120)..."));
       setMotorTarget(0, 120);
       break;
     case 4:
-      Serial.println(F("[BENCH] Right motors REVERSE (PWM -120)..."));
+      Serial.println(F("[BENCH] Right motors (FR+RR) REVERSE (PWM -120)..."));
       setMotorTarget(0, -120);
       break;
     default:
@@ -541,9 +505,10 @@ void initHardware() {
   analogSetPinAttenuation(PIN_IR_CENTER, ADC_11db);
   analogSetPinAttenuation(PIN_IR_RIGHT,  ADC_11db);
 
-  // 5. HC-SR04 Ultrasonics (TRIG outputs LOW + ECHO CHANGE ISRs)
+  // 5. HC-SR04 Ultrasonics (3 dedicated TRIG outputs LOW + 3 ECHO CHANGE ISRs)
   pinMode(PIN_US_FRONT_TRIG, OUTPUT); digitalWrite(PIN_US_FRONT_TRIG, LOW);
-  pinMode(PIN_US_SIDE_TRIG,  OUTPUT); digitalWrite(PIN_US_SIDE_TRIG,  LOW);
+  pinMode(PIN_US_LEFT_TRIG,  OUTPUT); digitalWrite(PIN_US_LEFT_TRIG,  LOW);
+  pinMode(PIN_US_RIGHT_TRIG, OUTPUT); digitalWrite(PIN_US_RIGHT_TRIG, LOW);
   pinMode(PIN_US_FRONT_ECHO, INPUT);
   pinMode(PIN_US_LEFT_ECHO,  INPUT);
   pinMode(PIN_US_RIGHT_ECHO, INPUT);
@@ -561,29 +526,23 @@ void initHardware() {
   attachInterrupt(digitalPinToInterrupt(PIN_US_LEFT_ECHO),  isrUsLeftEcho,  CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_US_RIGHT_ECHO), isrUsRightEcho, CHANGE);
 
-  // 6. 20-Slot Wheel Encoders (RISING ISRs with pull-up)
-  pinMode(PIN_ENC_LEFT,  INPUT_PULLUP);
-  pinMode(PIN_ENC_RIGHT, INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(PIN_ENC_LEFT),  isrEncLeft,  RISING);
-  attachInterrupt(digitalPinToInterrupt(PIN_ENC_RIGHT), isrEncRight, RISING);
-
-  // 7. Grip Microswitch (Active LOW to GND)
+  // 6. Grip Microswitch (Active LOW to GND)
   pinMode(PIN_GRIP_SWITCH, INPUT_PULLUP);
   s_gripDebounced = (digitalRead(PIN_GRIP_SWITCH) == LOW);
   s_gripRawPrev   = s_gripDebounced;
 
-  // 8. Built-in Status LED
+  // 7. Built-in Status LED
   pinMode(PIN_STATUS_LED, OUTPUT);
   digitalWrite(PIN_STATUS_LED, LOW);
 
   const uint32_t nowMs = millis();
-  s_lastMotorMs   = nowMs;
-  s_lastServoMs   = nowMs;
-  s_lastUsPingMs  = nowMs;
-  s_lastIrMs      = nowMs;
+  s_lastMotorMs    = nowMs;
+  s_lastServoMs    = nowMs;
+  s_lastUsPingMs   = nowMs;
+  s_lastIrMs       = nowMs;
   s_gripDebounceMs = nowMs;
 
-  Serial.println(F("[HW] Init complete: 2x L298N (1kHz), 4x MG996R (50Hz/16-bit), 3x US ISR, 3x IR ADC1, 2x Enc ISR."));
+  Serial.println(F("[HW] Init complete: 2x L298N (1kHz), 4x MG996R (50Hz/16-bit), 3x US (indep TRIG ISR), 3x IR ADC1."));
 }
 
 void updateHardware(uint32_t nowMs) {
@@ -596,27 +555,18 @@ void updateHardware(uint32_t nowMs) {
 }
 
 void readSensorSnapshot(SensorSnapshot &outSnap) {
-  outSnap.usFrontCm    = s_usFront.filteredCm;
-  outSnap.usLeftCm     = s_usLeft.filteredCm;
-  outSnap.usRightCm    = s_usRight.filteredCm;
-  outSnap.usFrontValid = s_usFront.valid;
-  outSnap.usLeftValid  = s_usLeft.valid;
-  outSnap.usRightValid = s_usRight.valid;
+  outSnap.usFrontCm         = s_usFront.filteredCm;
+  outSnap.usLeftCm          = s_usLeft.filteredCm;
+  outSnap.usRightCm         = s_usRight.filteredCm;
+  outSnap.usFrontValid      = s_usFront.valid;
+  outSnap.usLeftValid       = s_usLeft.valid;
+  outSnap.usRightValid      = s_usRight.valid;
 
-  outSnap.irRawLeft    = s_irRaw[0];
-  outSnap.irRawCenter  = s_irRaw[1];
-  outSnap.irRawRight   = s_irRaw[2];
-  outSnap.irMask       = s_irMask;
+  outSnap.irRawLeft         = s_irRaw[0];
+  outSnap.irRawCenter       = s_irRaw[1];
+  outSnap.irRawRight        = s_irRaw[2];
+  outSnap.irMask            = s_irMask;
 
-  portENTER_CRITICAL(&s_hwMux);
-  outSnap.encTicksLeft  = s_encSignedL;
-  outSnap.encTicksRight = s_encSignedR;
-  outSnap.encAbsLeft    = s_encAbsL;
-  outSnap.encAbsRight   = s_encAbsR;
-  portEXIT_CRITICAL(&s_hwMux);
-
-  outSnap.distMmLeft        = encoderTicksToMm(outSnap.encTicksLeft);
-  outSnap.distMmRight       = encoderTicksToMm(outSnap.encTicksRight);
   outSnap.gripSwitchPressed = s_gripDebounced;
 }
 
@@ -740,9 +690,9 @@ bool requestGripperOpen(bool overrideComboHeld) {
     Serial.println(F("[GRIP] Release BLOCKED by Sudden Death Grip-Lock!"));
     return false;
   }
-  grip.gripLockActive   = false;
-  grip.suddenDeathArmed = false;
-  grip.loadLostAlarm    = false;
+  grip.gripLockActive          = false;
+  grip.suddenDeathArmed        = false;
+  grip.loadLostAlarm           = false;
   s_servoTgtDeg[JOINT_GRIPPER] = GRIPPER_OPEN_DEG;
   clampArmTargets();
   Serial.println(F("[GRIP] Gripper OPENED."));
@@ -777,20 +727,7 @@ bool isGripSwitchPressed() {
   return s_gripDebounced;
 }
 
-// --- Encoders & IR Calibration API ---
-
-void resetEncoders() {
-  portENTER_CRITICAL(&s_hwMux);
-  s_encSignedL = 0;
-  s_encSignedR = 0;
-  s_encAbsL    = 0;
-  s_encAbsR    = 0;
-  portEXIT_CRITICAL(&s_hwMux);
-}
-
-float encoderTicksToMm(int32_t ticks) {
-  return (float)ticks * WHEEL_MM_PER_TICK;
-}
+// --- IR Calibration & Status LED API ---
 
 void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT) {
   s_irThresh[0] = leftT;
@@ -798,12 +735,9 @@ void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT) {
   s_irThresh[2] = rightT;
 }
 
-// --- Status LED API (GPIO 2) ---
-
 void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked) {
   uint32_t periodMs = 500UL;
   if (mode == MODE_MANUAL) {
-    // Solid ON in Manual (or tiny pulse if Grip-Lock armed)
     if (!gripLocked) {
       digitalWrite(PIN_STATUS_LED, HIGH);
       s_ledState = true;
@@ -847,7 +781,6 @@ static void printBenchMenu() {
   Serial.println(F("  1..5         : Arm poses (1=HOME 2=PICKUP 3=CARRY 4=DEPOSIT 5=COMBAT)"));
   Serial.println(F("  g / o        : Close gripper / Open gripper (blocked if Grip-Lock ON)"));
   Serial.println(F("  u            : Toggle Grip-Lock ON/OFF (bench override)"));
-  Serial.println(F("  r            : Reset wheel encoder counters to 0"));
   Serial.println(F("  p / z        : Print / Clear saved NVS Maze Learn/Replay paths"));
   Serial.println(F("  a <j> <deg>  : Move servo joint j (0=Base 1=Shld 2=Elb 3=Grip) to deg"));
   Serial.println(F("  t <val>      : Set all 3 IR black/white thresholds (0..4095)"));
@@ -868,13 +801,9 @@ static void printTelemetryLine() {
   Serial.print((snap.irMask >> 1) & 1);
   Serial.print(snap.irMask & 1);
   Serial.print(F("): "));
-  Serial.print(snap.irRawLeft); Serial.print(',');
+  Serial.print(snap.irRawLeft);   Serial.print(',');
   Serial.print(snap.irRawCenter); Serial.print(',');
   Serial.print(snap.irRawRight);
-  Serial.print(F(" | ENC L:"));
-  Serial.print(snap.encTicksLeft);
-  Serial.print(F(" R:"));
-  Serial.print(snap.encTicksRight);
   Serial.print(F(" | GRIP:"));
   Serial.print(snap.gripSwitchPressed ? F("HELD") : F("EMPTY"));
   Serial.print(grip.gripLockActive ? F("(LOCKED)") : F("(OPEN)"));
@@ -920,7 +849,7 @@ static void executeBenchLine(const char* line, uint32_t nowMs, RobotMode current
     case 'M':
       s_motorTestStep = 1;
       s_motorTestMs   = nowMs;
-      Serial.println(F("[BENCH] Left motors FORWARD (PWM +120)..."));
+      Serial.println(F("[BENCH] Left motors (FL+RL) FORWARD (PWM +120)..."));
       setMotorTarget(120, 0);
       break;
     case '1': applyArmPose(POSE_HOME_STOW);    Serial.println(F("[BENCH] Pose -> HOME_STOW"));    break;
@@ -942,11 +871,6 @@ static void executeBenchLine(const char* line, uint32_t nowMs, RobotMode current
       setGripLock(!grip.gripLockActive);
       Serial.print(F("[BENCH] Grip-Lock -> "));
       Serial.println(grip.gripLockActive ? F("LOCKED") : F("UNLOCKED"));
-      break;
-    case 'r':
-    case 'R':
-      resetEncoders();
-      Serial.println(F("[BENCH] Encoders reset to 0."));
       break;
     case 'p':
     case 'P':

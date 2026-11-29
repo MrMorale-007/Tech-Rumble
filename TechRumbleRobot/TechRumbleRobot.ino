@@ -5,9 +5,11 @@
  *  Repo: https://github.com/MrMorale-007/Tech-Rumble
  *
  *  LOCKED STACK:
- *   - Board:      ESP32 DevKit V1 (30-pin safe pinout)
+ *   - Board:      ESP32 DevKit V1 (38-pin; 30-pin compatible pinout)
  *   - Core:       ESP32 Arduino Core 2.0.17 (2.x LEDC API)
  *   - Controller: Sony PS4 DualShock 4 via PS4Controller (aed3) — NOT PS5
+ *   - Sensors:    3x HC-SR04 ultrasonics (independent TRIGs, 1k/2k ECHO dividers),
+ *                 3x TCRT5000 IR line sensors (ADC1), Grip microswitch (NO encoders)
  *   - Structure:  Flat .ino tabs only (zero .h / .cpp files)
  *   - Isolation:  ALL GPIO, LEDC PWM, ADC, and IRAM_ATTR ISRs live strictly
  *                 inside hardware.ino.
@@ -58,9 +60,9 @@ static const uint32_t PS4_FEEDBACK_MIN_MS     = 250UL;  // Rate-limit PS4.sendTo
 enum RobotMode : uint8_t {
   MODE_IDLE_SAFE     = 0,  // Default boot state: motors stopped, arm held, bench diag active
   MODE_MANUAL        = 1,  // Wireless PS4 drive + arm (Ramps & Loading Zone pickup)
-  MODE_LINE_FOLLOWER = 2,  // Fully autonomous 3-IR PD line follower (PS4 drive locked out!)
+  MODE_LINE_FOLLOWER = 2,  // Fully autonomous 3-IR PID line follower (PS4 drive locked out!)
   MODE_MAZE          = 3,  // Autonomous ultrasonic maze solver (PS4 drive locked out!)
-  MODE_COMBAT_SUMO   = 4   // Knockout Battle Royale manual combat + Grip-Lock & arm tuck
+  MODE_COMBAT_SUMO   = 4   // Autonomous Mini/Mega Sumo combat + edge avoidance
 };
 
 enum LaneSide : uint8_t {
@@ -78,7 +80,7 @@ enum ArmPose : uint8_t {
   POSE_PICKUP_READY = 1,   // Forward reach for 20 g load pickup inside Loading Zone
   POSE_CARRY_SAFE   = 2,   // Stable carry pose (load held strictly by gripper, off chassis)
   POSE_DEPOSIT      = 3,   // Forward low release pose for 3-second Pocket deposit
-  POSE_COMBAT_TUCK  = 4    // Low-CG retracted Battle Royale pose (load suspended off chassis)
+  POSE_COMBAT_TUCK  = 4    // Low-CG retracted combat pose (load suspended off chassis)
 };
 
 enum ServoJoint : uint8_t {
@@ -103,14 +105,6 @@ struct SensorSnapshot {
   uint16_t irRawRight;
   uint8_t  irMask;         // bit2=Left, bit1=Center, bit0=Right (1 = black line)
 
-  // 20-slot wheel encoders (68 mm CAD wheel OD -> ~10.68 mm/tick)
-  int32_t  encTicksLeft;   // Signed directional ticks
-  int32_t  encTicksRight;  // Signed directional ticks
-  uint32_t encAbsLeft;     // Monotonic unsigned ticks
-  uint32_t encAbsRight;    // Monotonic unsigned ticks
-  float    distMmLeft;
-  float    distMmRight;
-
   // Grip microswitch (debounced; true = 20 g load seated in jaws)
   bool     gripSwitchPressed;
 };
@@ -134,14 +128,14 @@ struct RobotContext {
 };
 
 // ============================================================================
-//  EXPLICIT HARDWARE.INO API PROTOTYPES (Hardware Isolation Boundary)
+//  EXPLICIT HARDWARE.INO & MODE TAB API PROTOTYPES (Hardware Isolation Boundary)
 // ============================================================================
 
 void initHardware();
 void updateHardware(uint32_t nowMs);
 void readSensorSnapshot(SensorSnapshot &outSnap);
 
-// Motors (2x L298N, 4x JGA25-370)
+// Motors (2x L298N Front/Rear split, 4x JGA25-370)
 void setMotorSlewStep(int stepPer10Ms);
 void setMotorTarget(int leftPwm, int rightPwm);
 void stopMotorsImmediate();
@@ -161,12 +155,8 @@ void armSuddenDeathLock(bool armed);
 void setGripLock(bool locked);
 bool isGripSwitchPressed();
 
-// Encoders & IR Calibration Helpers
-void resetEncoders();
-float encoderTicksToMm(int32_t ticks);
+// IR Calibration & Status LED & Non-Blocking Serial Bench Diagnostic (hardware.ino)
 void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT);
-
-// Status LED & Non-Blocking Serial Bench Diagnostic (inside hardware.ino)
 void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked);
 void cancelBenchTest();
 void handleSerialBenchTest(uint32_t nowMs, RobotMode currentMode);
@@ -195,20 +185,20 @@ GripState      grip    = { false, false, false, false };
 volatile bool g_ps4DisconnectFlag = false;
 
 // Mode-switcher hold-to-confirm timers (non-blocking)
-static uint32_t s_abortHoldStartMs  = 0;
-static uint32_t s_modeHoldStartMs   = 0;
-static uint8_t  s_pendingModeReq    = 0xFF;
-static uint32_t s_laneHoldStartMs   = 0;
-static uint32_t s_stageHoldStartMs  = 0;
-static bool     s_laneToggleLatched = false;
+static uint32_t s_abortHoldStartMs   = 0;
+static uint32_t s_modeHoldStartMs    = 0;
+static uint8_t  s_pendingModeReq     = 0xFF;
+static uint32_t s_laneHoldStartMs    = 0;
+static uint32_t s_stageHoldStartMs   = 0;
+static bool     s_laneToggleLatched  = false;
 static bool     s_stageToggleLatched = false;
 
 // PS4 lightbar / rumble rate-limiter state
-static uint8_t  s_ledR = 0, s_ledG = 0, s_ledB = 0;
-static uint8_t  s_rumbleSmall = 0, s_rumbleLarge = 0;
-static uint32_t s_rumbleEndMs = 0;
+static uint8_t       s_ledR = 0, s_ledG = 0, s_ledB = 0;
+static uint8_t       s_rumbleSmall = 0, s_rumbleLarge = 0;
+static uint32_t      s_rumbleEndMs      = 0;
 static volatile bool s_ps4FeedbackDirty = false;
-static uint32_t s_lastPs4SendMs    = 0;
+static uint32_t      s_lastPs4SendMs    = 0;
 
 // ============================================================================
 //  PS4 BLUETOOTH EVENT CALLBACKS (Minimal — Core 0 safe!)
@@ -242,9 +232,9 @@ bool isAutonomousMode(RobotMode m) {
 }
 
 void triggerPs4RumblePulse(uint8_t smallMotor, uint8_t largeMotor, uint32_t durationMs, uint32_t nowMs) {
-  s_rumbleSmall = smallMotor;
-  s_rumbleLarge = largeMotor;
-  s_rumbleEndMs = nowMs + durationMs;
+  s_rumbleSmall      = smallMotor;
+  s_rumbleLarge      = largeMotor;
+  s_rumbleEndMs      = nowMs + durationMs;
   s_ps4FeedbackDirty = true;
 }
 
@@ -270,9 +260,9 @@ void refreshPs4Lightbar() {
       break;
   }
   if (r != s_ledR || g != s_ledG || b != s_ledB) {
-    s_ledR = r;
-    s_ledG = g;
-    s_ledB = b;
+    s_ledR             = r;
+    s_ledG             = g;
+    s_ledB             = b;
     s_ps4FeedbackDirty = true;
   }
 }
@@ -282,16 +272,16 @@ void servicePs4Feedback(uint32_t nowMs) {
     return;
   }
   if (s_rumbleEndMs != 0 && (int32_t)(nowMs - s_rumbleEndMs) >= 0) {
-    s_rumbleSmall = 0;
-    s_rumbleLarge = 0;
-    s_rumbleEndMs = 0;
+    s_rumbleSmall      = 0;
+    s_rumbleLarge      = 0;
+    s_rumbleEndMs      = 0;
     s_ps4FeedbackDirty = true;
   }
   if (s_ps4FeedbackDirty && (nowMs - s_lastPs4SendMs >= PS4_FEEDBACK_MIN_MS)) {
     PS4.setLed(s_ledR, s_ledG, s_ledB);
     PS4.setRumble(s_rumbleSmall, s_rumbleLarge);
     PS4.sendToController();
-    s_lastPs4SendMs = nowMs;
+    s_lastPs4SendMs    = nowMs;
     s_ps4FeedbackDirty = false;
   }
 }
@@ -344,7 +334,7 @@ void updatePs4Watchdog(uint32_t nowMs) {
 
   if (g_ps4DisconnectFlag) {
     g_ps4DisconnectFlag = false;
-    connectedNow = false;
+    connectedNow        = false;
   }
 
   robot.ps4Connected = connectedNow;
@@ -470,7 +460,7 @@ void updateModeSwitcher(uint32_t nowMs) {
       if (s_laneHoldStartMs == 0) {
         s_laneHoldStartMs = nowMs;
       } else if (!s_laneToggleLatched && (nowMs - s_laneHoldStartMs >= CONFIG_HOLD_CONFIRM_MS)) {
-        robot.lane = (robot.lane == LANE_A) ? LANE_B : LANE_A;
+        robot.lane          = (robot.lane == LANE_A) ? LANE_B : LANE_A;
         s_laneToggleLatched = true;
         refreshPs4Lightbar();
         triggerPs4RumblePulse(100, 0, 120, nowMs);
@@ -486,11 +476,12 @@ void updateModeSwitcher(uint32_t nowMs) {
       if (s_stageHoldStartMs == 0) {
         s_stageHoldStartMs = nowMs;
       } else if (!s_stageToggleLatched && (nowMs - s_stageHoldStartMs >= CONFIG_HOLD_CONFIRM_MS)) {
-        robot.stage = (robot.stage == STAGE_GROUP) ? STAGE_KNOCKOUT : STAGE_GROUP;
+        robot.stage          = (robot.stage == STAGE_GROUP) ? STAGE_KNOCKOUT : STAGE_GROUP;
         s_stageToggleLatched = true;
         triggerPs4RumblePulse(0, 120, 160, nowMs);
         Serial.print(F("[CFG] Competition Stage -> "));
-        Serial.println(robot.stage == STAGE_GROUP ? F("STAGE_GROUP (5 min, 2-way)") : F("STAGE_KNOCKOUT (10 min, Gauntlet)"));
+        Serial.println(robot.stage == STAGE_GROUP ? F("STAGE_GROUP (5 min, 2-way)")
+                                                  : F("STAGE_KNOCKOUT (10 min, Gauntlet)"));
       }
     } else {
       s_stageHoldStartMs   = 0;
@@ -515,11 +506,10 @@ void runModeIdleSafe(uint32_t nowMs) {
 
 void setup() {
   Serial.begin(115200);
-  // Short non-blocking wait is avoided; small startup banner prints cleanly.
   Serial.println();
   Serial.println(F("=================================================="));
-  Serial.println(F(" Tech Rumble 2 — ESP32 DevKit V1 Firmware (v1.0)"));
-  Serial.println(F(" Core 2.0.17 | PS4Controller (aed3) | Non-Blocking"));
+  Serial.println(F(" Tech Rumble 2 — ESP32 DevKit V1 Firmware (v1.1)"));
+  Serial.println(F(" Core 2.0.17 | PS4Controller (aed3) | Encoder-Free"));
   Serial.println(F("=================================================="));
 
   // 1. Initialize all hardware safely (motors OFF, arm smoothly stowed)
@@ -544,8 +534,8 @@ void loop() {
   const uint32_t nowMs = millis();
 
   // 1. High-frequency non-blocking hardware servicing:
-  //    ultrasonics round-robin, IR sampling, grip debounce, motor slew-rate,
-  //    20 ms smooth servo interpolation, and active bench test state machine.
+  //    3-channel independent ultrasonics, IR sampling, grip debounce,
+  //    motor slew-rate, 20 ms smooth servo interpolation, and bench tests.
   updateHardware(nowMs);
 
   // 2. Non-blocking Serial bench diagnostic console (guarded to MODE_IDLE_SAFE)
