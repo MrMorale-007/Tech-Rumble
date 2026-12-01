@@ -228,11 +228,9 @@ struct UsChannelState {
   bool              valid;
 };
 
-static UsChannelState s_usFront      = {};
-static UsChannelState s_usLeft       = {};
-static UsChannelState s_usRight      = {};
+static UsChannelState s_us[3]        = {}; // 0 = UC1 Front, 1 = UC2 Left, 2 = UC3 Right
 static uint32_t       s_lastUsPingMs = 0;
-static uint8_t        s_usPingPhase  = 0; // 0 = UC1 Front, 1 = UC2 Left, 2 = UC3 Right
+static uint8_t        s_usPingPhase  = 0;  // 0 = UC1 Front, 1 = UC2 Left, 2 = UC3 Right
 
 // --- IR Array ---
 static uint16_t s_irRaw[3]      = { 0, 0, 0 };
@@ -251,24 +249,24 @@ static uint8_t  s_serialLen       = 0;
 //  5. IRAM_ATTR INTERRUPT SERVICE ROUTINES (Zero Blocking!)
 // ============================================================================
 
-static inline void IRAM_ATTR handleUsEchoIsr(UsChannelState &ch, uint8_t pin) {
+static inline void IRAM_ATTR handleUsEchoIsr(uint8_t idx, uint8_t pin) {
   const uint32_t nowUs = micros();
   const int level = digitalRead(pin);
   portENTER_CRITICAL_ISR(&s_hwMux);
   if (level == HIGH) {
-    ch.riseUs   = nowUs;
-    ch.inFlight = true;
-  } else if (ch.inFlight) {
-    ch.pulseUs   = nowUs - ch.riseUs;
-    ch.inFlight  = false;
-    ch.newSample = true;
+    s_us[idx].riseUs   = nowUs;
+    s_us[idx].inFlight = true;
+  } else if (s_us[idx].inFlight) {
+    s_us[idx].pulseUs   = nowUs - s_us[idx].riseUs;
+    s_us[idx].inFlight  = false;
+    s_us[idx].newSample = true;
   }
   portEXIT_CRITICAL_ISR(&s_hwMux);
 }
 
-void IRAM_ATTR isrUsFrontEcho() { handleUsEchoIsr(s_usFront, PIN_US_FRONT_ECHO); }
-void IRAM_ATTR isrUsLeftEcho()  { handleUsEchoIsr(s_usLeft,  PIN_US_LEFT_ECHO);  }
-void IRAM_ATTR isrUsRightEcho() { handleUsEchoIsr(s_usRight, PIN_US_RIGHT_ECHO); }
+void IRAM_ATTR isrUsFrontEcho() { handleUsEchoIsr(0, PIN_US_FRONT_ECHO); }
+void IRAM_ATTR isrUsLeftEcho()  { handleUsEchoIsr(1, PIN_US_LEFT_ECHO);  }
+void IRAM_ATTR isrUsRightEcho() { handleUsEchoIsr(2, PIN_US_RIGHT_ECHO); }
 
 // ============================================================================
 //  6. INTERNAL I2C DRIVERS — PCA9685 (0x40) & MPU-6050 (0x68) (Zero Extra Libs!)
@@ -480,7 +478,9 @@ static void clampArmTargets() {
   }
 }
 
-static void applyTb6612ChannelRaw(const MotorHwPinMap &m, int pwm) {
+static void applyTb6612ChannelRaw(uint8_t motorIdx, int pwm) {
+  if (motorIdx >= 4) return;
+  const MotorHwPinMap &m = MOTOR_HW[motorIdx];
   if (pwm >  MOTOR_PWM_MAX) pwm =  MOTOR_PWM_MAX;
   if (pwm < -MOTOR_PWM_MAX) pwm = -MOTOR_PWM_MAX;
 
@@ -516,7 +516,7 @@ static void updateMotorsSlew(uint32_t nowMs) {
     else if (diff < -s_motorSlewStep) s_motorCurrent[i] -= s_motorSlewStep;
     else                              s_motorCurrent[i]  = s_motorTarget[i];
 
-    applyTb6612ChannelRaw(MOTOR_HW[i], s_motorCurrent[i]);
+    applyTb6612ChannelRaw(i, s_motorCurrent[i]);
   }
 }
 
@@ -556,7 +556,9 @@ static float median3(float a, float b, float c) {
   return b;
 }
 
-static void processUsChannel(UsChannelState &ch, uint32_t nowMs) {
+static void processUsChannel(uint8_t idx, uint32_t nowMs) {
+  if (idx >= 3) return;
+  UsChannelState &ch = s_us[idx];
   bool     hasNew  = false;
   uint32_t pulseUs = 0;
 
@@ -594,9 +596,9 @@ static void triggerUsPin(uint8_t trigPin) {
 }
 
 static void updateUltrasonics(uint32_t nowMs) {
-  processUsChannel(s_usFront, nowMs);
-  processUsChannel(s_usLeft,  nowMs);
-  processUsChannel(s_usRight, nowMs);
+  processUsChannel(0, nowMs);
+  processUsChannel(1, nowMs);
+  processUsChannel(2, nowMs);
 
   if (nowMs - s_lastUsPingMs < US_PING_INTERVAL_MS) {
     return;
@@ -607,19 +609,19 @@ static void updateUltrasonics(uint32_t nowMs) {
   // Zero acoustic crosstalk in narrow 35 cm maze corridors!
   if (s_usPingPhase == 0) {
     portENTER_CRITICAL(&s_hwMux);
-    s_usFront.inFlight = false;
+    s_us[0].inFlight = false;
     portEXIT_CRITICAL(&s_hwMux);
     triggerUsPin(PIN_US_FRONT_TRIG);
     s_usPingPhase = 1;
   } else if (s_usPingPhase == 1) {
     portENTER_CRITICAL(&s_hwMux);
-    s_usLeft.inFlight = false;
+    s_us[1].inFlight = false;
     portEXIT_CRITICAL(&s_hwMux);
     triggerUsPin(PIN_US_LEFT_TRIG);
     s_usPingPhase = 2;
   } else {
     portENTER_CRITICAL(&s_hwMux);
-    s_usRight.inFlight = false;
+    s_us[2].inFlight = false;
     portEXIT_CRITICAL(&s_hwMux);
     triggerUsPin(PIN_US_RIGHT_TRIG);
     s_usPingPhase = 0;
@@ -733,14 +735,12 @@ void initHardware() {
   pinMode(PIN_US_LEFT_ECHO,  INPUT);
   pinMode(PIN_US_RIGHT_ECHO, INPUT);
 
-  for (uint8_t i = 0; i < 3; i++) {
-    s_usFront.history[i] = US_MAX_RANGE_CM;
-    s_usLeft.history[i]  = US_MAX_RANGE_CM;
-    s_usRight.history[i] = US_MAX_RANGE_CM;
+  for (uint8_t ch = 0; ch < 3; ch++) {
+    for (uint8_t i = 0; i < 3; i++) {
+      s_us[ch].history[i] = US_MAX_RANGE_CM;
+    }
+    s_us[ch].filteredCm = US_MAX_RANGE_CM;
   }
-  s_usFront.filteredCm = US_MAX_RANGE_CM;
-  s_usLeft.filteredCm  = US_MAX_RANGE_CM;
-  s_usRight.filteredCm = US_MAX_RANGE_CM;
 
   attachInterrupt(digitalPinToInterrupt(PIN_US_FRONT_ECHO), isrUsFrontEcho, CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_US_LEFT_ECHO),  isrUsLeftEcho,  CHANGE);
@@ -769,12 +769,12 @@ void updateHardware(uint32_t nowMs) {
 }
 
 void readSensorSnapshot(SensorSnapshot &outSnap) {
-  outSnap.usFrontCm         = s_usFront.filteredCm;
-  outSnap.usLeftCm          = s_usLeft.filteredCm;
-  outSnap.usRightCm         = s_usRight.filteredCm;
-  outSnap.usFrontValid      = s_usFront.valid;
-  outSnap.usLeftValid       = s_usLeft.valid;
-  outSnap.usRightValid      = s_usRight.valid;
+  outSnap.usFrontCm         = s_us[0].filteredCm;
+  outSnap.usLeftCm          = s_us[1].filteredCm;
+  outSnap.usRightCm         = s_us[2].filteredCm;
+  outSnap.usFrontValid      = s_us[0].valid;
+  outSnap.usLeftValid       = s_us[1].valid;
+  outSnap.usRightValid      = s_us[2].valid;
 
   outSnap.irRawLeft         = s_irRaw[0];
   outSnap.irRawCenter       = s_irRaw[1];

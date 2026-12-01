@@ -250,10 +250,10 @@ static void resetStuckWatchdog(uint32_t nowMs) {
   s_mazeStuckRefCm = sensors.usFrontCm;
 }
 
-static void startMazeSettle(uint32_t nowMs, MazeSubState nextState) {
+static void startMazeSettle(uint32_t nowMs, uint8_t nextState) {
   brakeMotorsImmediate();
   s_mazeState        = MAZE_STATE_SETTLE;
-  s_mazeAfterSettle  = nextState;
+  s_mazeAfterSettle  = (MazeSubState)nextState;
   s_mazePhaseStartMs = nowMs;
 }
 
