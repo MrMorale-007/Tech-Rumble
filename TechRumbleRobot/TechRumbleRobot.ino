@@ -4,15 +4,19 @@
  *  File: TechRumbleRobot/TechRumbleRobot.ino
  *  Repo: https://github.com/MrMorale-007/Tech-Rumble
  *
- *  LOCKED STACK:
- *   - Board:      ESP32 DevKit V1 (38-pin; 30-pin compatible pinout)
+ *  LOCKED STACK (Synced to Full PinOut Scheme.png):
+ *   - Board:      ESP32 DevKit V1 (38-pin ESP32-WROOM-32-D-U)
  *   - Core:       ESP32 Arduino Core 2.0.17 (2.x LEDC API)
+ *                 URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
  *   - Controller: Sony PS4 DualShock 4 via PS4Controller (aed3) — NOT PS5
- *   - Sensors:    3x HC-SR04 ultrasonics (independent TRIGs, 1k/2k ECHO dividers),
- *                 3x TCRT5000 IR line sensors (ADC1), Grip microswitch (NO encoders)
+ *   - Motors:     2x TB6612FNG (U4 Front FL/FR, U5 Rear RL/RR — 4 independent PWM ch)
+ *   - Servos:     4x MG996R via PCA9685 (J1, I2C 0x40 on SDA=18, SCL=19)
+ *   - Sensors:    MPU-6050 6-axis IMU (J2, I2C 0x68 on SDA=18, SCL=19),
+ *                 3x HC-SR04 ultrasonics (U9/U10/U11, independent TRIGs, 1k/2k dividers),
+ *                 3x TCRT5000 IR line sensors (U6/U7/U8, ADC1 — NO encoders)
  *   - Structure:  Flat .ino tabs only (zero .h / .cpp files)
- *   - Isolation:  ALL GPIO, LEDC PWM, ADC, and IRAM_ATTR ISRs live strictly
- *                 inside hardware.ino.
+ *   - Isolation:  ALL GPIO, LEDC PWM, I2C (Wire), ADC, and IRAM_ATTR ISRs live
+ *                 strictly inside hardware.ino.
  *   - Timing:     100% non-blocking millis() / micros() / ISR scheduling.
  *
  *  COMPETITION SAFETY INVARIANTS (see RULES_CHECKLIST.md):
@@ -27,6 +31,7 @@
  * ============================================================================
  */
 
+#include <Wire.h>
 #include <PS4Controller.h>
 #include <Preferences.h>
 
@@ -105,7 +110,21 @@ struct SensorSnapshot {
   uint16_t irRawRight;
   uint8_t  irMask;         // bit2=Left, bit1=Center, bit0=Right (1 = black line)
 
-  // Grip microswitch (debounced; true = 20 g load seated in jaws)
+  // MPU-6050 6-axis IMU (I2C 0x68 on SDA=18, SCL=19)
+  // Yaw convention: positive = clockwise (Right), negative = counter-clockwise (Left)
+  float    yawDeg;         // Integrated relative yaw heading (degrees)
+  float    yawRateDps;     // Z-axis angular velocity (deg/s)
+  float    pitchDeg;       // Pitch tilt angle from accelerometer (deg, Ramps telemetry)
+  float    rollDeg;        // Roll tilt angle from accelerometer (deg, Ramps telemetry)
+  float    accelMagG;      // Total acceleration magnitude in g (1.0 g = stationary)
+  bool     imuOnline;      // True if MPU-6050 responded on I2C
+  bool     imuCalibrated;  // True once stationary gyro-Z zero-bias calibration completes
+
+  // PCA9685 16-ch servo driver health (I2C 0x40 on SDA=18, SCL=19)
+  bool     pcaOnline;
+
+  // Optional grip microswitch (HAS_GRIP_SWITCH=0 on Full PinOuts PCB — software Grip-Lock active!)
+  bool     gripSwitchFitted;
   bool     gripSwitchPressed;
 };
 
@@ -135,13 +154,14 @@ void initHardware();
 void updateHardware(uint32_t nowMs);
 void readSensorSnapshot(SensorSnapshot &outSnap);
 
-// Motors (2x L298N Front/Rear split, 4x JGA25-370)
+// Motors (2x TB6612FNG: U4 Front FL+FR, U5 Rear RL+RR — 4 independent PWM channels)
 void setMotorSlewStep(int stepPer10Ms);
 void setMotorTarget(int leftPwm, int rightPwm);
+void setMotorTarget4(int flPwm, int frPwm, int rlPwm, int rrPwm);
 void stopMotorsImmediate();
 void brakeMotorsImmediate();
 
-// Servos & Gripper (4x MG996R with 50 cm height safety limits)
+// Servos & Gripper (4x MG996R via PCA9685 I2C 0x40 with 50 cm height safety limits)
 void applyArmPose(ArmPose pose);
 void setServoTargetDeg(ServoJoint joint, float deg);
 float getServoCurrentDeg(ServoJoint joint);
@@ -150,12 +170,17 @@ void freezeArmInPlace();
 void closeGripper();
 void jogGripperClose(float stepDeg);
 void clampGripperAtContact(float extraPreloadDeg);
+bool isGripperNearClosed();
 bool requestGripperOpen(bool overrideComboHeld);
 void armSuddenDeathLock(bool armed);
 void setGripLock(bool locked);
 bool isGripSwitchPressed();
 
-// IR Calibration & Status LED & Non-Blocking Serial Bench Diagnostic (hardware.ino)
+// MPU-6050 IMU helpers (hardware.ino)
+void resetImuYaw();
+void startImuCalibration();
+
+// IR Calibration, Status LED & Non-Blocking Serial Bench Diagnostic (hardware.ino)
 void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT);
 void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked);
 void cancelBenchTest();
@@ -507,10 +532,10 @@ void runModeIdleSafe(uint32_t nowMs) {
 void setup() {
   Serial.begin(115200);
   Serial.println();
-  Serial.println(F("=================================================="));
-  Serial.println(F(" Tech Rumble 2 — ESP32 DevKit V1 Firmware (v1.1)"));
-  Serial.println(F(" Core 2.0.17 | PS4Controller (aed3) | Encoder-Free"));
-  Serial.println(F("=================================================="));
+  Serial.println(F("========================================================="));
+  Serial.println(F(" Tech Rumble 2 — ESP32 DevKit V1 Firmware (v2.0 Full PCB)"));
+  Serial.println(F(" Core 2.0.17 | 2x TB6612FNG | PCA9685 | MPU-6050 | PS4"));
+  Serial.println(F("========================================================="));
 
   // 1. Initialize all hardware safely (motors OFF, arm smoothly stowed)
   initHardware();
@@ -549,9 +574,15 @@ void loop() {
 
     // Refresh clean sensor snapshot for control logic
     readSensorSnapshot(sensors);
-    grip.loadDetected = sensors.gripSwitchPressed;
-    if (grip.suddenDeathArmed && !grip.loadDetected) {
-      grip.loadLostAlarm = true;
+    if (sensors.gripSwitchFitted) {
+      grip.loadDetected = sensors.gripSwitchPressed;
+      if (grip.suddenDeathArmed && !grip.loadDetected) {
+        grip.loadLostAlarm = true;
+      }
+    } else {
+      // No physical grip microswitch on PCB: track software-armed state cleanly
+      grip.loadDetected  = grip.gripLockActive;
+      grip.loadLostAlarm = false;
     }
 
     // Enforce PS4 disconnect fail-safe & safe mode transitions

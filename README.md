@@ -1,6 +1,6 @@
 # Tech-Rumble
 
-ESP32 firmware and documentation for the **Tech Rumble 2** competition robot — **Manual / Ramps & 4-DOF Arm**, **Line Follower**, **Maze (Learn & Replay)**, and **Sumo** — built on a **38-pin ESP32 DevKit V1** (encoder-free).
+ESP32 firmware and schematics for the **Tech Rumble 2** competition robot — **Manual / Ramps & 4-DOF Arm**, **Line Follower**, **Maze (Learn & Replay)**, and **Sumo** — built on a **38-pin ESP32 DevKit V1** custom PCB (**2× TB6612FNG**, **PCA9685**, **MPU-6050**, **3× HC-SR04**, **3× TCRT5000**).
 
 ---
 
@@ -26,9 +26,9 @@ https://espressif.github.io/arduino-esp32/package_esp32_index.json
 - **Upload Speed:** `921600` (drop to `115200` if flashing fails)
 - **Serial Monitor Baud Rate:** `115200`
 
-### 4. Required Libraries
+### 4. Required Libraries (Only 1 External Install!)
 - **`PS4Controller`** by **`aed3`** (Sony DualShock 4 — NOT PS5)
-- **`Preferences`** (built into ESP32 Core `2.0.17` — no extra install needed)
+- Built into ESP32 Core `2.0.17` (no extra install needed): **`Wire`** (drives both `PCA9685` & `MPU-6050` directly!) and **`Preferences`** (NVS Maze Replay)
 
 ---
 
@@ -39,16 +39,17 @@ Open `TechRumbleRobot/TechRumbleRobot.ino` in Arduino IDE; all 6 flat `.ino` tab
 | File | Responsibility |
 | :--- | :--- |
 | `TechRumbleRobot.ino` | Main state machine, mode dispatcher, PS4 watchdog, global constants & structs |
-| `hardware.ino` | Isolated HAL — all GPIO, Core `2.0.17` LEDC PWM, smooth servos, 3× HC-SR04 ISRs, 3× TCRT5000 IR, grip switch, LED, Serial bench-test (`?`) |
-| `manual.ino` | PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper with Grip-Lock |
-| `line_follower.ino` | Autonomous 3-IR PID line follower, timed `5 cm` gap bridge, `90°`/`45°` corner recovery |
-| `maze.ino` | Autonomous 3-ultrasonic wall-centering maze solver (Lane A/B, dead-end simplification, NVS Learn & Replay) |
-| `sumo.ino` | Autonomous Sumo mode (`5 s` countdown, arm tuck, dohyo ring-edge escape, 3-US Search/Align/Ram) |
+| `hardware.ino` | Isolated HAL — 2× `TB6612FNG` (`20 kHz` 4-ch LEDC), shared I2C (`IO18/IO19`) for `PCA9685` (`0x40`) servos & `MPU-6050` (`0x68`) IMU, 3× HC-SR04 ISRs, 3× TCRT5000 ADC1 IR, Serial bench-test (`?`) |
+| `manual.ino` | PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper via `PCA9685` with Sudden Death Grip-Lock |
+| `line_follower.ino` | Autonomous 3-IR PID line follower, MPU-6050 heading-held `5 cm` gap bridge, `90°`/`45°` corner recovery |
+| `maze.ino` | Autonomous 3-ultrasonic wall-centering maze solver with closed-loop MPU-6050 gyro `90°`/`180°` turns (timed fallback), Lane A/B, dead-end simplification, NVS Learn & Replay |
+| `sumo.ino` | Autonomous Sumo mode (`5 s` countdown, arm tuck, dohyo ring-edge escape with MPU-6050 `155°` pivot, 3-US Search/Align/Ram) |
 
 ---
 
-## Project Documentation
-- `CONTEXT.md` — Locked hardware BOM, 38-pin ESP32 DevKit V1 pinout, 2× L298N Front/Rear wiring, LEDC timer map
+## Project Documentation & Schematics
+- `Full PinOut Scheme.png` — Complete PCB & 38-pin ESP32 schematic diagram
+- `CONTEXT.md` — Locked hardware BOM, full 38-pin ESP32 pinout, TB6612FNG + PCA9685 + MPU-6050 wiring
 - `RULES_CHECKLIST.md` — Tech Rumble 2 rulebook & arena constraints checklist
 - `IMPLEMENTATION_PLAN.md` — Phased firmware architecture & verification plan
 - `STATUS.md` — Current build progress & bench calibration checklist

@@ -183,8 +183,8 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
     Serial.println(F("[MANUAL] Arm Preset -> PICKUP_READY"));
   }
   if (triangleNow && !s_prevTriangle) {
-    if (sensors.gripSwitchPressed) {
-      // Automatically arm Sudden Death Grip-Lock when lifting into Carry pose!
+    if (sensors.gripSwitchPressed || isGripperNearClosed()) {
+      // Automatically arm Sudden Death Grip-Lock when lifting a closed grip into Carry pose!
       armSuddenDeathLock(true);
       triggerPs4RumblePulse(0, 140, 180, nowMs);
       Serial.println(F("[MANUAL] Arm Preset -> CARRY_SAFE (Sudden Death Grip-Lock ARMED!)"));

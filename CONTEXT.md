@@ -1,88 +1,92 @@
 # Tech Rumble 2 — Project Context & Hardware Specification
 
-## 1. Repository & Stack (Locked In)
+> **Single Source of Truth Schematic:** [Full PinOut Scheme.png](file:///home/goodkid/Desktop/Tech%20Rumble/Full%20PinOut%20Scheme.png)
+
+## 1. Repository & Stack (Locked In — v2.0 Full PCB)
 - **GitHub Repository:** `https://github.com/MrMorale-007/Tech-Rumble` (default branch: `main`)
-- **MCU Board:** **38-pin ESP32 DevKit V1** (pinout avoids flash pins `GPIO 6–11`, `GPIO 0`, `GPIO 12`, and `GPIO 15`, so it is also 30-pin compatible)
+- **MCU Board:** **38-pin ESP32 DevKit V1** (`ESP32-WROOM-32-D-U-DEVKIT`)
 - **Arduino Core:** **ESP32 Arduino Core `2.0.17` (`2.x`)**
   - **Boards Manager URL:** `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
   - **CRITICAL API RULE:** Use Core `2.x` LEDC functions (`ledcSetup()`, `ledcAttachPin()`, `ledcWrite()`). Do **NOT** use Core `3.x` `ledcAttach()`.
 - **Wireless Controller:** Sony PS4 DualShock 4 via **`PS4Controller` (`aed3`)** library — **NOT PS5**.
+- **Required Libraries:** `PS4Controller` (`aed3`) + built-in `<Wire.h>` and `<Preferences.h>`. **Zero external PCA9685 or MPU-6050 libraries needed** (both run over raw `<Wire.h>` I2C inside `hardware.ino`).
 - **Firmware Structure:** Strictly flat Arduino sketch inside `TechRumbleRobot/` using **`.ino` tabs only**:
   - `TechRumbleRobot/TechRumbleRobot.ino` — Main state machine, mode dispatcher, PS4 watchdog, global constants & shared structs
-  - `TechRumbleRobot/hardware.ino` — **ALL** GPIO, LEDC PWM, servo interpolation, 3-channel independent ultrasonic ISRs, IR sampling, grip switch, status LED, Serial bench-test helper
-  - `TechRumbleRobot/manual.ino` — PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper control with microswitch contact-clamp & Grip-Lock
-  - `TechRumbleRobot/line_follower.ino` — Fully autonomous 3-IR PID line follower (90° corner, timed 5 cm gap bridge, 45° zig-zag, end bars)
-  - `TechRumbleRobot/maze.ino` — Autonomous ultrasonic wall-centering maze solver (mirrored Lane A / Lane B, timed calibrated turns, dead-end simplification & ESP32 NVS Learn/Replay)
-  - `TechRumbleRobot/sumo.ino` — Autonomous Mini/Mega Sumo combat mode (5 s non-blocking countdown, arm stow/tuck, highest-priority dohyo ring-edge escape, 3-ultrasonic Search/Align/Ram)
+  - `TechRumbleRobot/hardware.ino` — **ALL** GPIO, Core `2.0.17` LEDC PWM (2× TB6612FNG, 4 independent channels at `20 kHz`), shared custom I2C (`SDA=18, SCL=19`) for `PCA9685` (`0x40`) servos & `MPU-6050` (`0x68`) IMU, 3-channel independent ultrasonic ISRs, ADC1 IR sampling, and Serial bench-test helper
+  - `TechRumbleRobot/manual.ino` — PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper control via `PCA9685` with software Sudden Death Grip-Lock
+  - `TechRumbleRobot/line_follower.ino` — Fully autonomous 3-IR PID line follower with MPU-6050 heading hold across the `5 cm` gap, `90°`/`45°` corner recovery, and end bars
+  - `TechRumbleRobot/maze.ino` — Autonomous 3-ultrasonic wall-centering maze solver with closed-loop MPU-6050 gyro `90°`/`180°` turns (automatic timed fallback), mirrored Lane A/B, dead-end simplification, and ESP32 NVS Learn/Replay
+  - `TechRumbleRobot/sumo.ino` — Autonomous Mini/Mega Sumo combat mode (`5 s` countdown, arm tuck, dohyo ring-edge escape with MPU-6050 `155°` pivot, 3-ultrasonic Search/Align/Ram)
   - **Zero `.h` or `.cpp` files allowed.**
 - **Execution Architecture:** 100% **non-blocking (`millis()` / `micros()` / ISR)** loops. No `delay()` in active loops, no blocking `pulseIn()`. **No wheel encoders fitted.**
 
 ---
 
-## 2. Locked Hardware BOM & Physical Notes (from CAD Audit)
-CAD reference files live in [docs/Car Design/](file:///home/goodkid/Desktop/Tech%20Rumble/docs/Car%20Design) and renders in [docs/Car Images/](file:///home/goodkid/Desktop/Tech%20Rumble/docs/Car%20Images).
+## 2. Locked Hardware BOM & PCB Architecture (`Full PinOut Scheme.png`)
 
 | Subsystem | Components | Physical / Electrical Notes |
 | :--- | :--- | :--- |
-| **MCU** | 1× 38-Pin ESP32 DevKit V1 | Classic Bluetooth active for PS4 → **ADC2 unavailable**; use **ADC1 only** for analog reads. |
-| **Drive Motors** | 4× JGA25-370 Geared DC Motors | 4WD skid-steer; 65 mm tires (actual OD `68 mm` per CAD). |
-| **Motor Drivers** | 2× L298N Dual H-Bridge | Front/Rear split: **L298N #1 = Front (Ch A = FL, Ch B = FR)**, **L298N #2 = Rear (Ch A = RL, Ch B = RR)**. ESP32 Left signals (`25, 26, 27`) fan out to both drivers' Ch A (`ENA, IN1, IN2`); Right signals (`13, 14, 5`) fan out to both drivers' Ch B (`ENB, IN3, IN4`) → 6 GPIOs total *(pending motor schematic verification)*. |
-| **Robotic Arm** | 4× MG996R Servos (3× Full Metal: Base, Shoulder, Elbow + 1× Half Metal: Gripper) | Parallelogram linkage keeps parallel-jaw geared gripper level. **Powered ONLY from external 5V Buck Converter** (never ESP32 5V/VIN); shared GND required. |
-| **Ultrasonics** | 3× HC-SR04 (`UC1`=Front, `UC2`=Left, `UC3`=Right) | Per [PinOuts 2.jpg](file:///home/goodkid/Desktop/Tech%20Rumble/PinOuts%202.jpg): **3 independent TRIG/ECHO channels** (`UC1: 32/33`, `UC2: 23/36`, `UC3: 21/22`), firing sequentially every `25 ms` (zero crosstalk!). **Built-in `1 kΩ / (1 kΩ + 1 kΩ = 2 kΩ)` voltage dividers on all 3 ECHO pins** (`5 V → 3.33 V`). |
-| **Line Sensors** | 3× TCRT5000 IR Modules (`IR1`=Left, `IR2`=Center, `IR3`=Right) | Per [PinOuts.jpg](file:///home/goodkid/Desktop/Tech%20Rumble/PinOuts.jpg): mounted on front underside behind scoop; powered from ESP32 `3V3`, wired to ADC1 (`IR1=39`, `IR2=34`, `IR3=35`, Pin 2 NC). |
-| **Load Detection** | 1× Grip Microswitch | Inside gripper jaws; wired `Active LOW` to GND with ESP32 internal `INPUT_PULLUP`. |
-| **Power & Safety** | 3S LiPo (`11.1 V` nominal, `12.6 V` charged ≤ `13.0 V` limit) or 3× 18650 + Main Fuse (Rule 9.2) + `PB-1601` Kill Switch + High-Current 5V Buck Converter + 1–2× `470 µF–1000 µF` 5V rail decoupling capacitors + Common GND bus | `PB-1601` cuts ALL 12V circuit power (mandatory for inspection). No boost converters allowed. Fit main battery fuse & protective LiPo casing per Rule 9.2; secure all connectors for Battle Royale impacts. |
+| **MCU** | 1× 38-Pin ESP32 DevKit V1 (`U1`, `U2`/`U3`) | Classic Bluetooth active for PS4 → **ADC2 unavailable**; all IR sensors use **ADC1 only**. Powered via `+5V → L1 (Schottky Diode) → C3 (1000 µF) → +5VIN`. ESP32 `3V3` pin left NC (`P4 PowerIN3.3V` supplies external `3V3` logic rail). |
+| **Drive Motors** | 4× JGA25-370 Geared DC Motors (`M1–M4`) | 4WD skid-steer; 65 mm tires (actual OD `68 mm` per CAD). |
+| **Motor Drivers** | 2× **TB6612FNG** Dual MOSFET H-Bridge (`U4` Front, `U5` Rear) | **4 completely independent channels** (`1.2 A` cont / `3.2 A` peak per ch, `20 kHz` silent LEDC PWM, `STBY = 3V3`, `VCC = 3V3`, `C1`/`C2 = 1000 µF` bulk caps on `VM`). `U4` = Front (`M1=FL`, `M2=FR`); `U5` = Rear (`M3=RL`, `M4=RR`). |
+| **Servo Driver** | 1× **PCA9685** 16-Ch 12-bit I2C PWM (`J1`, `0x40`) | Shares custom I2C (`SDA=18`, `SCL=19`, `3V3` logic, `OE` NC = enabled). **Feed green `V+`/`GND` screw terminal directly from high-current external 5 V Buck Converter** (never through `J1` Pin 1!). Channels `0..3` = Base, Shoulder, Elbow, Gripper. |
+| **Robotic Arm** | 4× MG996R Servos (3× Full Metal + 1× Half Metal Gripper) | Parallelogram linkage keeps parallel-jaw geared gripper level. Hard-clamped in `hardware.ino` to stay `≤ 50 cm` height (Rule 2). |
+| **IMU Sensor** | 1× **MPU-6050** 6-Axis Gyro + Accel (`J2`, `0x68`) | Shares custom I2C (`SDA=18`, `SCL=19`, `3V3` powered, `AD0/XDA/XCL/INT` NC). `44 Hz` DLPF, `100 Hz` poll, non-blocking stationary gyro-Z bias calibration at boot; closed-loop Maze `90°`/`180°` turns, Line Follower `5 cm` gap heading hold, Sumo `155°` escape pivot, Ramps pitch/roll telemetry. |
+| **Ultrasonics** | 3× HC-SR04 (`U9 UC1`=Front, `U10 UC2`=Left, `U11 UC3`=Right) | `+5V` powered; **3 independent TRIG/ECHO channels** (`32/33`, `23/36`, `21/22`), firing sequentially every `25 ms` (zero crosstalk!). On-PCB **`1 kΩ / (1 kΩ + 1 kΩ = 2 kΩ)` voltage dividers** (`R1–R9`) on all 3 ECHO pins (`5 V → 3.33 V`). |
+| **Line Sensors** | 3× TCRT5000 IR Modules (`U6 IR1`=Left, `U7 IR2`=Center, `U8 IR3`=Right) | `3V3` powered, Pin 2 (`DO`) NC, Pin 1 (`AO`) wired to Bluetooth-safe ADC1 (`39`, `34`, `35`). |
+| **Power & Safety** | 3S LiPo (`11.1–12.6 V ≤ 13.0 V` limit) + Main Fuse (Rule 9.2) + `PB-1601` Kill Switch + 5 V Buck (`P3`) + 3.3 V Reg (`P4`) + `3× 1000 µF` Caps (`C1–C3`) + Schottky (`L1`) | `PB-1601` cuts ALL 12 V power. No boost converters allowed. Fit Rule 9.2 main fuse & protective LiPo casing; tie `P1/P2` GND directly to common `GND` pour. |
 | **Chassis Scoop** | Curved front plow (`kasa7a_2.SLDPRT`) | Confirm passive pushing compliance at tech inspection (Rule 8.4 / 9.1). |
 
 ---
 
-## 3. Standardized ESP32 DevKit V1 Pinout (38-Pin Board, Encoder-Free)
+## 3. Complete 38-Pin ESP32 DevKit V1 Pinout (Locked to `Full PinOut Scheme.png`)
 
 > **Reserved / Untouched Pins:**
-> - `GPIO 1 (TX0)` & `GPIO 3 (RX0)`: Reserved for USB Serial upload & debug telemetry.
-> - `GPIO 0 (BOOT)` & `GPIO 12 (MTDI)`: **DO NOT USE** (boot-mode / flash-voltage strapping pins).
-> - `GPIO 6–11` (`CLK, D0, D1, D2, D3, CMD`): Internal SPI flash — **DO NOT USE** (causes immediate crash/bootloop).
-> - `GPIO 15`: **FREE / SPARE** (no longer needed after removing encoders!).
+> - `GPIO 1 (TX0)` & `GPIO 3 (RX0)`: USB Serial upload & debug console (`115200` baud).
+> - `GPIO 0 (BOOT)`: Untouched (only remaining unused non-flash pin).
+> - `GPIO 6–11` (`CLK, D0, D1, D2, D3, CMD`): Internal SPI flash — **UNTOUCHED**.
+> - **Important PCB Notes:**
+>   - `GPIO 2` is **`U5 Motor2A AIN2`** (`HAS_STATUS_LED = 0` — firmware NEVER toggles `GPIO 2` as an LED! Status is shown on the PS4 DualShock 4 RGB Lightbar).
+>   - `GPIO 4` is **`U5 Motor2A AIN1`** (`HAS_GRIP_SWITCH = 0` — software Sudden Death Grip-Lock protects gripper release with `L1 + Circle`!).
+>   - `GPIO 12` (`MTDI`) is **`U4 Motor1B BIN2`** — TB6612FNG inputs have weak internal pull-downs keeping `IO12` LOW at boot; never add an external pull-up on `IO12` and bench-verify boot/flashing with `U4` seated.
 
-| Peripheral | Signal Name | GPIO | Direction / Type | Notes & Safety Check |
-| :--- | :--- | :---: | :--- | :--- |
-| **Left Motors** *(Front-L & Rear-L: Ch A on both L298Ns)* | `PIN_MOTOR_L_EN` | **25** | Output (LEDC Ch 0) | Clean GPIO, no boot glitch. Drives Front + Rear `ENA` *(pending schematic)*. |
-| | `PIN_MOTOR_L_IN1` | **26** | Output | Clean GPIO. Drives Front + Rear `IN1` *(pending schematic)*. |
-| | `PIN_MOTOR_L_IN2` | **27** | Output | Clean GPIO. Drives Front + Rear `IN2` *(pending schematic)*. |
-| **Right Motors** *(Front-R & Rear-R: Ch B on both L298Ns)* | `PIN_MOTOR_R_EN` | **13** | Output (LEDC Ch 1) | Clean GPIO, no boot glitch. Drives Front + Rear `ENB` *(pending schematic)*. |
-| | `PIN_MOTOR_R_IN1` | **14** | Output | Brief boot pulse harmless while `EN = LOW`. Drives Front + Rear `IN3` *(pending schematic)*. |
-| | `PIN_MOTOR_R_IN2` | **5** | Output | Relocated from `23` (now `UC2 TRIG`); harmless while `EN = LOW` *(pending schematic)*. |
-| **Robotic Arm Servos** | `PIN_SERVO_BASE` | **16** | Output (LEDC Ch 2) | RX2, zero boot glitch *(pending schematic)*. |
-| | `PIN_SERVO_SHOULDER` | **17** | Output (LEDC Ch 3) | TX2, zero boot glitch *(pending schematic)*. |
-| | `PIN_SERVO_ELBOW` | **18** | Output (LEDC Ch 4) | Relocated from `21` (now `UC3 TRIG`); zero boot glitch *(note: `IO18/19` cropped on `PinOuts 2.jpg` — confirm!)*. |
-| | `PIN_SERVO_GRIPPER` | **19** | Output (LEDC Ch 5) | Relocated from `22` (now `UC3 ECHO`); zero boot glitch *(confirm `IO18/19`!)*. |
-| **TCRT5000 IR Array** *(Locked to [PinOuts.jpg](file:///home/goodkid/Desktop/Tech%20Rumble/PinOuts.jpg))* | `PIN_IR_LEFT` *(U6 / IR1)* | **39** | Input (ADC1_CH3 / VN) | Input-only, Bluetooth-safe ADC1; `3V3` powered, Pin 2 NC. |
-| | `PIN_IR_CENTER` *(U7 / IR2)* | **34** | Input (ADC1_CH6) | Input-only, Bluetooth-safe ADC1; `3V3` powered, Pin 2 NC. |
-| | `PIN_IR_RIGHT` *(U8 / IR3)* | **35** | Input (ADC1_CH7) | Input-only, Bluetooth-safe ADC1; `3V3` powered, Pin 2 NC. |
-| **HC-SR04 Ultrasonics** *(Locked to [PinOuts 2.jpg](file:///home/goodkid/Desktop/Tech%20Rumble/PinOuts%202.jpg))* | `PIN_US_FRONT_TRIG` *(U9 / UC1)* | **32** | Output | Dedicated Front trigger (sequential phase 0). |
-| | `PIN_US_FRONT_ECHO` *(U9 / UC1)* | **33** | Input (ISR `CHANGE`) | `1k / (1k+1k)` divider (`R1/R2/R3` → `3.33 V`). |
-| | `PIN_US_LEFT_TRIG` *(U10 / UC2)* | **23** | Output | Dedicated Left trigger (sequential phase 1 — zero crosstalk!). |
-| | `PIN_US_LEFT_ECHO` *(U10 / UC2)* | **36** | Input (ISR `CHANGE`) | Input-only (VP); `1k / (1k+1k)` divider (`R6/R5/R4` → `3.33 V`). |
-| | `PIN_US_RIGHT_TRIG` *(U11 / UC3)* | **21** | Output | Dedicated Right trigger (sequential phase 2 — zero crosstalk!). |
-| | `PIN_US_RIGHT_ECHO` *(U11 / UC3)* | **22** | Input (ISR `CHANGE`) | `1k / (1k+1k)` divider (`R9/R8/R7` → `3.33 V`). |
-| **Grip Switch** | `PIN_GRIP_SWITCH` | **4** | Input (`INPUT_PULLUP`) | Clean GPIO; Active LOW when 20 g load is held *(pending schematic)*. |
-| **Status LED** | `PIN_STATUS_LED` | **2** | Output | Built-in blue DevKit V1 LED (mode / PS4 / Grip-Lock status). |
+| Peripheral | Schematic Ref | Signal Name | GPIO | Direction / Type | Notes & Safety Check |
+| :--- | :---: | :--- | :---: | :--- | :--- |
+| **Front-Left Motor (`U4 M1`)** | `U4 Pin 16` | `PIN_M_FL_PWM` | **25** | Output (LEDC Ch 0) | `20 kHz` 8-bit silent TB6612FNG `PWMA`. |
+| | `U4 Pin 14` | `PIN_M_FL_IN1` | **27** | Output | `U4 AIN1` |
+| | `U4 Pin 15` | `PIN_M_FL_IN2` | **26** | Output | `U4 AIN2` |
+| **Front-Right Motor (`U4 M2`)** | `U4 Pin 10` | `PIN_M_FR_PWM` | **13** | Output (LEDC Ch 1) | `20 kHz` 8-bit silent TB6612FNG `PWMB`. |
+| | `U4 Pin 12` | `PIN_M_FR_IN1` | **14** | Output | `U4 BIN1` |
+| | `U4 Pin 11` | `PIN_M_FR_IN2` | **12** | Output | `U4 BIN2` *(MTDI strapping pin — no external pull-up!)*. |
+| **Rear-Left Motor (`U5 M3`)** | `U5 Pin 16` | `PIN_M_RL_PWM` | **15** | Output (LEDC Ch 2) | `20 kHz` 8-bit silent TB6612FNG `PWMA`. |
+| | `U5 Pin 14` | `PIN_M_RL_IN1` | **4** | Output | `U5 AIN1` *(no Grip Switch on GPIO 4!)*. |
+| | `U5 Pin 15` | `PIN_M_RL_IN2` | **2** | Output | `U5 AIN2` *(no Status LED on GPIO 2!)*. |
+| **Rear-Right Motor (`U5 M4`)** | `U5 Pin 10` | `PIN_M_RR_PWM` | **5** | Output (LEDC Ch 3) | `20 kHz` 8-bit silent TB6612FNG `PWMB`. |
+| | `U5 Pin 12` | `PIN_M_RR_IN1` | **16** | Output | `U5 BIN1` |
+| | `U5 Pin 11` | `PIN_M_RR_IN2` | **17** | Output | `U5 BIN2` |
+| **Shared I2C Bus (`J1 + J2`)** | `J1.3 / J2.5` | `PIN_I2C_SDA` | **18** | I2C Data (`400 kHz`) | Shared `PCA9685` (`0x40`) + `MPU-6050` (`0x68`). |
+| | `J1.4 / J2.6` | `PIN_I2C_SCL` | **19** | I2C Clock (`400 kHz`) | Shared `PCA9685` (`0x40`) + `MPU-6050` (`0x68`). |
+| **TCRT5000 IR Array** | `U6 / IR1` | `PIN_IR_LEFT` | **39** | Input (ADC1_CH3 / VN) | Input-only, Bluetooth-safe ADC1; `3V3`, Pin 2 NC. |
+| | `U7 / IR2` | `PIN_IR_CENTER` | **34** | Input (ADC1_CH6) | Input-only, Bluetooth-safe ADC1; `3V3`, Pin 2 NC. |
+| | `U8 / IR3` | `PIN_IR_RIGHT` | **35** | Input (ADC1_CH7) | Input-only, Bluetooth-safe ADC1; `3V3`, Pin 2 NC. |
+| **HC-SR04 Ultrasonics** | `U9 / UC1` | `PIN_US_FRONT_TRIG` | **32** | Output | Dedicated Front trigger (sequential phase 0). |
+| | `U9 / UC1` | `PIN_US_FRONT_ECHO` | **33** | Input (ISR `CHANGE`) | `1k / (1k+1k)` divider (`R1/R2/R3` → `3.33 V`). |
+| | `U10 / UC2` | `PIN_US_LEFT_TRIG` | **23** | Output | Dedicated Left trigger (sequential phase 1). |
+| | `U10 / UC2` | `PIN_US_LEFT_ECHO` | **36** | Input (ISR `CHANGE`) | Input-only (VP); `1k / (1k+1k)` divider (`R6/R5/R4`). |
+| | `U11 / UC3` | `PIN_US_RIGHT_TRIG` | **21** | Output | Dedicated Right trigger (sequential phase 2). |
+| | `U11 / UC3` | `PIN_US_RIGHT_ECHO` | **22** | Input (ISR `CHANGE`) | `1k / (1k+1k)` divider (`R9/R8/R7` → `3.33 V`). |
 
 ---
 
-## 4. LEDC Timer Allocation (ESP32 Arduino Core `2.0.17`)
+## 4. PWM Allocation (ESP32 Core `2.0.17` LEDC + PCA9685 I2C)
 
-We drive both DC motors and all 4 servos directly via ESP32 Core `2.0.17` hardware LEDC (`ledcSetup` / `ledcAttachPin` / `ledcWrite`) inside `hardware.ino` — **no `ESP32Servo` library needed**, eliminating timer clashes!
-
-| LEDC Speed / Timer | Channels | Frequency | Resolution | Duty Range | Assignment |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| **HS Timer 0** | Ch `0` | `1,000 Hz` | `8-bit` | `0 – 255` | `PIN_MOTOR_L_EN` (GPIO 25) — Left Drive Motors (FL + RL) |
-| **HS Timer 0** | Ch `1` | `1,000 Hz` | `8-bit` | `0 – 255` | `PIN_MOTOR_R_EN` (GPIO 13) — Right Drive Motors (FR + RR) |
-| **HS Timer 1** | Ch `2` | `50 Hz` | `16-bit` | `1638 – 8192` (`500–2500 µs`) | `PIN_SERVO_BASE` (GPIO 16) — Arm Base |
-| **HS Timer 1** | Ch `3` | `50 Hz` | `16-bit` | `1638 – 8192` (`500–2500 µs`) | `PIN_SERVO_SHOULDER` (GPIO 17) — Arm Shoulder |
-| **HS Timer 2** | Ch `4` | `50 Hz` | `16-bit` | `1638 – 8192` (`500–2500 µs`) | `PIN_SERVO_ELBOW` (GPIO 18) — Arm Elbow |
-| **HS Timer 2** | Ch `5` | `50 Hz` | `16-bit` | `1638 – 8192` (`500–2500 µs`) | `PIN_SERVO_GRIPPER` (GPIO 19) — Gripper |
-| **HS Timer 3** | Ch `6–7` | — | — | — | Spare / Reserved |
-
-*Servo duty formula (50 Hz, 16-bit, 20,000 µs period):*  
-`duty = (uint32_t)pulseUs * 65535UL / 20000UL` (`≈ 3.277 counts/µs` → `~0.3 µs` precision for smooth, jerk-free Sudden Death carry).
+| Controller / Timer | Channel | Frequency | Resolution | Assignment |
+| :--- | :---: | :---: | :---: | :--- |
+| **ESP32 LEDC HS Timer 0** | Ch `0` | `20,000 Hz` | `8-bit` (`0–255`) | `PIN_M_FL_PWM` (GPIO 25) — `U4 M1` Front-Left |
+| **ESP32 LEDC HS Timer 0** | Ch `1` | `20,000 Hz` | `8-bit` (`0–255`) | `PIN_M_FR_PWM` (GPIO 13) — `U4 M2` Front-Right |
+| **ESP32 LEDC HS Timer 1** | Ch `2` | `20,000 Hz` | `8-bit` (`0–255`) | `PIN_M_RL_PWM` (GPIO 15) — `U5 M3` Rear-Left |
+| **ESP32 LEDC HS Timer 1** | Ch `3` | `20,000 Hz` | `8-bit` (`0–255`) | `PIN_M_RR_PWM` (GPIO 5) — `U5 M4` Rear-Right |
+| **PCA9685 (`0x40`, I2C `18/19`)** | Ch `0` | `50 Hz` | `12-bit` (`~102–512`) | `PCA_CH_SERVO_BASE` — Arm Base (MG996R Full Metal) |
+| **PCA9685 (`0x40`, I2C `18/19`)** | Ch `1` | `50 Hz` | `12-bit` (`~102–512`) | `PCA_CH_SERVO_SHOULDER` — Arm Shoulder (MG996R Full Metal) |
+| **PCA9685 (`0x40`, I2C `18/19`)** | Ch `2` | `50 Hz` | `12-bit` (`~102–512`) | `PCA_CH_SERVO_ELBOW` — Arm Elbow (MG996R Full Metal) |
+| **PCA9685 (`0x40`, I2C `18/19`)** | Ch `3` | `50 Hz` | `12-bit` (`~102–512`) | `PCA_CH_SERVO_GRIPPER` — Gripper (MG996R Half Metal) |

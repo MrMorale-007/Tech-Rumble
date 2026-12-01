@@ -40,7 +40,9 @@ static const uint32_t SUMO_MAX_MATCH_MS         = 180000UL;// 3 min Battle Royal
 static const bool     SUMO_EDGE_IS_WHITE        = true;
 static const uint32_t SUMO_EDGE_BRAKE_MS        = 60UL;    // Crisp active H-bridge brake
 static const uint32_t SUMO_EDGE_REVERSE_MS      = 320UL;   // Pull cleanly away from ring edge
-static const uint32_t SUMO_EDGE_PIVOT_MS        = 380UL;   // Turn away from edge back toward center
+static const float    SUMO_EDGE_PIVOT_DEG       = 155.0f;  // Exact MPU-6050 escape pivot angle
+static const uint32_t SUMO_EDGE_PIVOT_MAX_MS    = 1200UL;  // Safety timeout ceiling for gyro pivot
+static const uint32_t SUMO_EDGE_PIVOT_MS        = 380UL;   // Timed fallback if MPU-6050 offline
 
 // Ultrasonic Opponent Detection Ranges (cm — tuned for ~100 cm radius Pocket / Dohyo)
 static const float    SUMO_DETECT_RANGE_CM      = 75.0f;   // Side/Front acquisition range
@@ -86,6 +88,8 @@ static uint8_t      s_sumoLastCountdownSec = 255;
 static int8_t       s_sumoLastTargetDir   = 1;     // -1 = Left, +1 = Right
 static int8_t       s_sumoEdgeTurnDir     = 1;     // -1 = pivot Left, +1 = pivot Right
 static uint8_t      s_sumoSearchCycle     = 0;
+static bool         s_sumoPivotUseGyro    = false;
+static float        s_sumoPivotStartYaw   = 0.0f;
 
 // ============================================================================
 //  INTERNAL HELPERS
@@ -252,8 +256,10 @@ void runCombatSumo(uint32_t nowMs) {
     case SUMO_STATE_EDGE_REVERSE: {
       setMotorTarget(-SUMO_ESCAPE_REV_PWM, -SUMO_ESCAPE_REV_PWM);
       if (nowMs - s_sumoPhaseStartMs >= SUMO_EDGE_REVERSE_MS) {
-        s_sumoState        = SUMO_STATE_EDGE_PIVOT;
-        s_sumoPhaseStartMs = nowMs;
+        s_sumoState         = SUMO_STATE_EDGE_PIVOT;
+        s_sumoPhaseStartMs  = nowMs;
+        s_sumoPivotStartYaw = sensors.yawDeg;
+        s_sumoPivotUseGyro  = (sensors.imuOnline && sensors.imuCalibrated);
       }
       break;
     }
@@ -262,7 +268,17 @@ void runCombatSumo(uint32_t nowMs) {
       const int pivL = (int)s_sumoEdgeTurnDir * SUMO_ESCAPE_PIVOT_PWM;
       const int pivR = -(int)s_sumoEdgeTurnDir * SUMO_ESCAPE_PIVOT_PWM;
       setMotorTarget(pivL, pivR);
-      if (nowMs - s_sumoPhaseStartMs >= SUMO_EDGE_PIVOT_MS) {
+
+      bool pivotDone = false;
+      const uint32_t elapsedMs = nowMs - s_sumoPhaseStartMs;
+      if (s_sumoPivotUseGyro && sensors.imuOnline) {
+        const float turnedDeg = (sensors.yawDeg - s_sumoPivotStartYaw) * (float)s_sumoEdgeTurnDir;
+        pivotDone = (turnedDeg >= SUMO_EDGE_PIVOT_DEG) || (elapsedMs >= SUMO_EDGE_PIVOT_MAX_MS);
+      } else {
+        pivotDone = (elapsedMs >= SUMO_EDGE_PIVOT_MS);
+      }
+
+      if (pivotDone) {
         // After escaping edge, immediately check if front sensor already sees opponent!
         if (detectFrontOpponent()) {
           enterSumoAttack(nowMs);

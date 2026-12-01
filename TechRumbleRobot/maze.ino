@@ -40,18 +40,26 @@ static const float    MAZE_FRONT_SLOW_CM        = 26.0f;   // Begin slowing for 
 static const float    MAZE_FRONT_STOP_CM        = 14.0f;   // Stop before front scoop touches wall
 static const float    MAZE_GOAL_OPEN_CM         = 42.0f;   // Wide open on F, L, R = Goal/LZ/Exit
 
-// Wall-centering P-control & speed limits (gentle for 20 g Sudden Death load!)
+// Wall-centering & MPU-6050 heading/turn tuning (gentle for 20 g Sudden Death load!)
 static const float    MAZE_WALL_KP              = 5.5f;    // Steering PWM per cm centering error
+static const float    MAZE_YAW_HOLD_KP          = 3.2f;    // Gyro heading-hold gain in open junctions
 static const int      MAZE_MAX_STEER_CORR       = 45;      // Cap steering correction PWM
 static const int      MAZE_CRUISE_PWM           = 125;     // Smooth forward corridor speed
 static const int      MAZE_SLOW_PWM             = 85;      // Approach speed near front wall
 static const int      MAZE_MAX_PWM              = 160;     // Hard PWM cap (Sudden Death safe)
-static const int      MAZE_TURN_PWM             = 125;     // Calibrated in-place pivot PWM
+static const int      MAZE_TURN_PWM             = 125;     // Peak in-place pivot PWM
+static const int      MAZE_TURN_MIN_PWM         = 78;      // Decel floor during final 28 deg of gyro turn
 static const int      MAZE_SLEW_STEP            = 14;      // Smooth acceleration ramp (PWM/10ms)
 
-// Non-blocking timed navigation constants (ms — bench-tune on charged 3S battery!)
-static const uint32_t MAZE_TURN_90_MS           = 460UL;   // Duration for exact 90 deg pivot
-static const uint32_t MAZE_TURN_180_MS          = 900UL;   // Duration for exact 180 deg U-turn
+// Closed-loop MPU-6050 turn parameters (primary) + timed fallback constants (if IMU offline)
+static const float    MAZE_TURN_90_DEG          = 90.0f;   // Exact 90 deg target via MPU-6050 yaw
+static const float    MAZE_TURN_180_DEG         = 180.0f;  // Exact 180 deg U-turn via MPU-6050 yaw
+static const float    MAZE_TURN_TOL_DEG         = 2.5f;    // Stop tolerance (compensates brake inertia)
+static const float    MAZE_TURN_DECEL_SPAN_DEG  = 28.0f;   // Smooth ramp-down angle before stop
+static const uint32_t MAZE_TURN_90_GYRO_MAX_MS  = 2200UL;  // Safety timeout ceiling for 90 deg gyro turn
+static const uint32_t MAZE_TURN_180_GYRO_MAX_MS = 3400UL;  // Safety timeout ceiling for 180 deg gyro turn
+static const uint32_t MAZE_TURN_90_MS           = 460UL;   // Fallback duration if MPU-6050 offline
+static const uint32_t MAZE_TURN_180_MS          = 900UL;   // Fallback duration if MPU-6050 offline
 static const uint32_t MAZE_JUNCTION_PULLIN_MS   = 340UL;   // Center robot in opening before turn
 static const uint32_t MAZE_POST_TURN_CLEAR_MS   = 650UL;   // Clear intersection after 90/180 turn
 static const uint32_t MAZE_POST_STRAIGHT_CLR_MS = 1050UL;  // Clear remaining 35 cm opening after 'S'
@@ -98,6 +106,10 @@ static float        s_mazeStuckRefCm     = 0.0f;
 
 static int8_t       s_mazeTurnDir        = 1;     // -1 = Left CCW, +1 = Right CW
 static uint32_t     s_mazeTurnDurationMs = MAZE_TURN_90_MS;
+static bool         s_mazeTurnUseGyro    = false; // True when MPU-6050 is online & calibrated
+static float        s_mazeTurnStartYaw   = 0.0f;
+static float        s_mazeTurnTargetDeg  = MAZE_TURN_90_DEG;
+static float        s_mazeRefYaw         = 0.0f;  // Corridor heading reference for open junctions
 
 // ============================================================================
 //  INTERNAL HELPERS — NVS PERSISTENCE & PATH SIMPLIFICATION
@@ -247,7 +259,8 @@ static void startMazeSettle(uint32_t nowMs, MazeSubState nextState) {
 
 static void startMazeTurn(char moveChar, uint32_t nowMs) {
   if (moveChar == 'S') {
-    // Straight through junction: ignore side opening until cleared completely
+    // Straight through junction: hold current heading and clear opening completely
+    s_mazeRefYaw       = sensors.yawDeg;
     s_mazeClearUntilMs = nowMs + MAZE_POST_STRAIGHT_CLR_MS;
     s_mazeState        = MAZE_STATE_ADVANCE;
     resetStuckWatchdog(nowMs);
@@ -256,16 +269,21 @@ static void startMazeTurn(char moveChar, uint32_t nowMs) {
 
   if (moveChar == 'L') {
     s_mazeTurnDir        = -1;
+    s_mazeTurnTargetDeg  = MAZE_TURN_90_DEG;
     s_mazeTurnDurationMs = MAZE_TURN_90_MS;
   } else if (moveChar == 'R') {
     s_mazeTurnDir        = 1;
+    s_mazeTurnTargetDeg  = MAZE_TURN_90_DEG;
     s_mazeTurnDurationMs = MAZE_TURN_90_MS;
   } else {
     // 'B' = 180 deg U-turn (pivot toward whichever side has slightly more room)
     s_mazeTurnDir        = (sensors.usLeftCm > sensors.usRightCm) ? -1 : 1;
+    s_mazeTurnTargetDeg  = MAZE_TURN_180_DEG;
     s_mazeTurnDurationMs = MAZE_TURN_180_MS;
   }
 
+  s_mazeTurnUseGyro  = (sensors.imuOnline && sensors.imuCalibrated);
+  s_mazeTurnStartYaw = sensors.yawDeg;
   s_mazePhaseStartMs = nowMs;
   s_mazeState        = MAZE_STATE_TURN;
 
@@ -288,18 +306,29 @@ static void driveCorridorWallCentered() {
   const bool hasLeft  = (sensors.usLeftValid  && sensors.usLeftCm  < MAZE_WALL_PRESENT_CM);
   const bool hasRight = (sensors.usRightValid && sensors.usRightCm < MAZE_WALL_PRESENT_CM);
 
-  // Wall-centering P-control:
+  // Wall-centering P-control (or MPU-6050 straight heading hold across open junctions!)
   // Positive centerErr -> robot closer to right wall -> steer LEFT (negative corr)
-  float centerErr = 0.0f;
-  if (hasLeft && hasRight) {
-    centerErr = sensors.usLeftCm - sensors.usRightCm;
-  } else if (hasLeft) {
-    centerErr = sensors.usLeftCm - MAZE_SINGLE_WALL_TGT_CM;
-  } else if (hasRight) {
-    centerErr = MAZE_SINGLE_WALL_TGT_CM - sensors.usRightCm;
+  int corr = 0;
+  if (hasLeft || hasRight) {
+    float centerErr = 0.0f;
+    if (hasLeft && hasRight) {
+      centerErr = sensors.usLeftCm - sensors.usRightCm;
+    } else if (hasLeft) {
+      centerErr = sensors.usLeftCm - MAZE_SINGLE_WALL_TGT_CM;
+    } else {
+      centerErr = MAZE_SINGLE_WALL_TGT_CM - sensors.usRightCm;
+    }
+    corr = (int)(-MAZE_WALL_KP * centerErr);
+    // Keep heading reference smoothly aligned with the walled corridor
+    if (hasLeft && hasRight && fabsf(centerErr) < 2.5f) {
+      s_mazeRefYaw = sensors.yawDeg;
+    }
+  } else if (sensors.imuOnline && sensors.imuCalibrated) {
+    // Both side walls open (junction pull-in / crossing): hold corridor yaw dead-straight!
+    const float yawErr = sensors.yawDeg - s_mazeRefYaw;
+    corr = (int)(-MAZE_YAW_HOLD_KP * yawErr);
   }
 
-  int corr = (int)(-MAZE_WALL_KP * centerErr);
   corr = constrain(corr, -MAZE_MAX_STEER_CORR, MAZE_MAX_STEER_CORR);
 
   const int leftPwm  = constrain(basePwm + corr, -MAZE_MAX_PWM, MAZE_MAX_PWM);
@@ -356,19 +385,23 @@ void initMazeMode(uint32_t nowMs) {
   s_mazePhaseStartMs = nowMs;
   s_mazeGoalOpenMs   = 0;
   s_mazeClearUntilMs = 0;
+  s_mazeRefYaw       = sensors.yawDeg;
+  s_mazeTurnUseGyro  = (sensors.imuOnline && sensors.imuCalibrated);
   resetStuckWatchdog(nowMs);
 
   setMotorSlewStep(MAZE_SLEW_STEP);
 
   // Preserve Sudden Death Grip-Lock if carrying the 20 g load out of Loading Zone
-  if (sensors.gripSwitchPressed) {
+  if (sensors.gripSwitchPressed || grip.gripLockActive) {
     setGripLock(true);
   }
 
   // Automatically select REPLAY if an optimized path exists in NVS for this lane
   s_mazeReplayMode = loadMazePathFromNvs(robot.lane);
 
-  Serial.print(F("[MAZE] STARTED (Encoder-Free) | Mode: "));
+  Serial.print(F("[MAZE] STARTED | Turns: "));
+  Serial.print(s_mazeTurnUseGyro ? F("MPU-6050 GYRO") : F("TIMED FALLBACK"));
+  Serial.print(F(" | Mode: "));
   Serial.print(s_mazeReplayMode ? F("REPLAY (NVS)") : F("LEARN (Wall-Follow)"));
   Serial.print(F(" | Lane: "));
   Serial.print(robot.lane == LANE_A ? F("LANE_A (Left-Hand)") : F("LANE_B (Right-Hand)"));
@@ -465,6 +498,7 @@ void runMaze(uint32_t nowMs) {
       if (nowMs - s_mazePhaseStartMs >= MAZE_SETTLE_MS) {
         s_mazeState = s_mazeAfterSettle;
         if (s_mazeState == MAZE_STATE_ADVANCE) {
+          s_mazeRefYaw = sensors.yawDeg;
           resetStuckWatchdog(nowMs);
         }
       }
@@ -522,15 +556,38 @@ void runMaze(uint32_t nowMs) {
     }
 
     case MAZE_STATE_TURN: {
-      if (nowMs - s_mazePhaseStartMs >= s_mazeTurnDurationMs) {
+      const uint32_t elapsedMs = nowMs - s_mazePhaseStartMs;
+      bool turnDone = false;
+      int  turnPwm  = MAZE_TURN_PWM;
+
+      if (s_mazeTurnUseGyro && sensors.imuOnline) {
+        // Closed-loop MPU-6050 yaw-gyro turn (immune to battery sag & tire friction!)
+        const float turnedDeg = (sensors.yawDeg - s_mazeTurnStartYaw) * (float)s_mazeTurnDir;
+        const float remDeg    = s_mazeTurnTargetDeg - turnedDeg;
+        const uint32_t maxMs  = (s_mazeTurnTargetDeg > 120.0f) ? MAZE_TURN_180_GYRO_MAX_MS
+                                                               : MAZE_TURN_90_GYRO_MAX_MS;
+        if (remDeg <= MAZE_TURN_TOL_DEG || elapsedMs >= maxMs) {
+          turnDone = true;
+        } else if (remDeg < MAZE_TURN_DECEL_SPAN_DEG) {
+          const float ratio = remDeg / MAZE_TURN_DECEL_SPAN_DEG;
+          turnPwm = MAZE_TURN_MIN_PWM + (int)(ratio * (float)(MAZE_TURN_PWM - MAZE_TURN_MIN_PWM));
+        }
+      } else {
+        // Automatic timed fallback if MPU-6050 is disconnected or uncalibrated
+        if (elapsedMs >= s_mazeTurnDurationMs) {
+          turnDone = true;
+        }
+      }
+
+      if (turnDone) {
         // Turn complete: settle for fresh pings, then clear opening on advance!
         s_mazeClearUntilMs = nowMs + MAZE_SETTLE_MS + MAZE_POST_TURN_CLEAR_MS;
         startMazeSettle(nowMs, MAZE_STATE_ADVANCE);
         return;
       }
 
-      const int turnL = (int)s_mazeTurnDir * MAZE_TURN_PWM;
-      const int turnR = -(int)s_mazeTurnDir * MAZE_TURN_PWM;
+      const int turnL = (int)s_mazeTurnDir * turnPwm;
+      const int turnR = -(int)s_mazeTurnDir * turnPwm;
       setMotorTarget(turnL, turnR);
       break;
     }

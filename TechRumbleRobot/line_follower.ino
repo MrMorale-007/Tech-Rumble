@@ -46,6 +46,8 @@ static const int      LF_GAP_BRIDGE_PWM         = 115;     // Steady straight PW
 static const int      LF_PIVOT_PWM              = 125;     // Controlled in-place pivot for 90/45 deg
 static const int      LF_CMZ_PULLIN_PWM         = 105;     // Gentle creep into Knockout CMZ
 static const int      LF_SLEW_STEP              = 16;      // Gentle ramp (PWM per 10 ms) for 20 g load
+static const float    LF_GAP_YAW_KP             = 3.5f;    // MPU-6050 heading-hold gain across 5 cm gap
+static const int      LF_GAP_YAW_MAX_CORR       = 30;      // Max gyro correction PWM during gap bridge
 
 // Arena Timing Thresholds (ms — bench-tune for your battery voltage & wheel RPM)
 static const uint32_t LF_PID_INTERVAL_MS        = 20UL;    // 50 Hz PID control update
@@ -78,6 +80,7 @@ static uint32_t   s_lfCmzStartMs      = 0;
 static float      s_lfPrevError       = 0.0f;
 static float      s_lfIntegral        = 0.0f;
 static float      s_lfLastValidError  = 0.0f;
+static float      s_lfGapRefYaw       = 0.0f;  // Latched MPU-6050 heading at 5 cm gap entry
 static int8_t     s_lfLastLineDir     = 1;     // -1 = line last seen Left, +1 = Right
 static bool       s_lfClearedStartBar = false;
 
@@ -250,12 +253,13 @@ void runLineFollower(uint32_t nowMs) {
     return;
   }
 
-  // --- All White (000): 5 cm Gap Bridge vs Sharp 90/45 deg Recovery ---
+  // --- All White (000): 5 cm Gap Bridge (MPU-6050 heading-held) vs 90/45 deg Recovery ---
   if (s_lfState == LF_STATE_FOLLOW) {
     // If we were tracking straight (|lastValidError| <= 0.5), assume 5 cm line gap first!
     if (fabsf(s_lfLastValidError) <= 0.5f) {
       s_lfState      = LF_STATE_GAP_BRIDGE;
       s_lfGapStartMs = nowMs;
+      s_lfGapRefYaw  = sensors.yawDeg;
       setMotorTarget(LF_GAP_BRIDGE_PWM, LF_GAP_BRIDGE_PWM);
       return;
     }
@@ -266,7 +270,12 @@ void runLineFollower(uint32_t nowMs) {
 
   if (s_lfState == LF_STATE_GAP_BRIDGE) {
     if (nowMs - s_lfGapStartMs < LF_GAP_BRIDGE_MAX_MS) {
-      setMotorTarget(LF_GAP_BRIDGE_PWM, LF_GAP_BRIDGE_PWM);
+      int corr = 0;
+      if (sensors.imuOnline && sensors.imuCalibrated) {
+        const float yawErr = sensors.yawDeg - s_lfGapRefYaw;
+        corr = constrain((int)(-LF_GAP_YAW_KP * yawErr), -LF_GAP_YAW_MAX_CORR, LF_GAP_YAW_MAX_CORR);
+      }
+      setMotorTarget(LF_GAP_BRIDGE_PWM + corr, LF_GAP_BRIDGE_PWM - corr);
       return;
     }
     // Timed bridge expired without finding line -> transition to lost-line pivot recovery

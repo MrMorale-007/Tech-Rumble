@@ -4,51 +4,76 @@
  *  File: TechRumbleRobot/hardware.ino
  *
  *  STRICT HARDWARE ISOLATION:
- *   - ALL GPIO definitions, ESP32 Core 2.0.17 LEDC PWM setup, motor control,
- *     servo interpolation & 50 cm height clamps, 3-channel independent HC-SR04
- *     non-blocking ISRs, TCRT5000 ADC1 IR reads, grip switch debounce, Status
- *     LED patterns, and Serial bench-test helpers live strictly here.
- *   - Zero GPIO/PWM/ISR code is permitted in any other .ino tab.
+ *   - ALL GPIO definitions, ESP32 Core 2.0.17 LEDC PWM setup (2x TB6612FNG),
+ *     custom I2C bus (SDA=18, SCL=19) for PCA9685 (0x40) 4x MG996R servos &
+ *     MPU-6050 (0x68) 6-axis IMU, 3-channel independent HC-SR04 non-blocking
+ *     ISRs, TCRT5000 ADC1 IR reads, and Serial bench-test helpers live here.
+ *   - Zero GPIO / PWM / I2C / ISR code is permitted in any other .ino tab.
  *
- *  PINOUT LOCKED TO CONTEXT.MD + PinOuts.jpg / PinOuts 2.jpg (38-Pin ESP32 DevKit V1):
- *   - GPIO 1/3 (UART0) untouched for USB Serial debugging/uploading.
- *   - GPIO 0 (BOOT), GPIO 12 (MTDI), GPIO 6–11 (SPI Flash), and GPIO 15 untouched.
- *   - ADC1 ONLY (GPIO 39/34/35 = IR1/IR2/IR3) for IR sensors (Bluetooth blocks ADC2!).
- *   - Zero boot-glitch pins on all 4 MG996R servos (GPIO 16/17/18/19 — pending full schematic).
- *   - 3 FULLY INDEPENDENT HC-SR04 TRIG/ECHO channels from PinOuts 2.jpg:
- *       UC1 (Front): TRIG 32 / ECHO 33 | UC2 (Left): TRIG 23 / ECHO 36 | UC3 (Right): TRIG 21 / ECHO 22
- *   - 1k / (1k+1k = 2k) voltage dividers on all 3 HC-SR04 ECHO pins (5V -> 3.33V).
- *   - No wheel encoders fitted.
+ *  PINOUT LOCKED 100% TO Full PinOut Scheme.png (38-Pin ESP32 DevKit V1):
+ *   - 2x TB6612FNG Motor Drivers (4 independent 20 kHz LEDC PWM channels!):
+ *       U4 Front: M1 (FL) PWMA=25, AIN1=27, AIN2=26 | M2 (FR) PWMB=13, BIN1=14, BIN2=12
+ *       U5 Rear:  M3 (RL) PWMA=15, AIN1=4,  AIN2=2  | M4 (RR) PWMB=5,  BIN1=16, BIN2=17
+ *   - Shared Custom I2C Bus (400 kHz, 5 ms timeout):
+ *       SDA = IO18, SCL = IO19 -> J1 PCA9685 (0x40, servos) + J2 MPU-6050 (0x68, IMU)
+ *   - 3x TCRT5000 IR Sensors (3V3 powered, ADC1 Bluetooth-safe):
+ *       U6 IR1 (Left)=39, U7 IR2 (Center)=34, U8 IR3 (Right)=35
+ *   - 3x HC-SR04 Ultrasonics (+5V powered, 1k/(1k+1k) ECHO dividers -> 3.33V):
+ *       U9 UC1 (Front)=32/33, U10 UC2 (Left)=23/36, U11 UC3 (Right)=21/22
+ *   - GPIO 2 & GPIO 4 belong to U5 Motor2A (RL) -> HAS_STATUS_LED=0, HAS_GRIP_SWITCH=0!
+ *   - GPIO 1/3 (UART0), GPIO 0 (BOOT), and GPIO 6–11 (SPI Flash) untouched.
  * ============================================================================
  */
 
 // ============================================================================
-//  1. LOCKED GPIO PIN DEFINITIONS (38-Pin ESP32 DevKit V1)
+//  1. LOCKED GPIO, I2C & PCA9685 CHANNEL DEFINITIONS (Full PinOut Scheme.png)
 // ============================================================================
 
-// Drive Motors: 4x JGA25-370 via 2x L298N (Front/Rear split: #1=Front FL+FR, #2=Rear RL+RR;
-// Left GPIOs 25/26/27 fan out to both drivers' ENA/IN1/IN2; Right 13/14/5 to both ENB/IN3/IN4)
-// NOTE: Motor/Servo/Grip pins below are conflict-free defaults pending full motor/servo schematic.
-#define PIN_MOTOR_L_EN      25   // LEDC HS Timer 0, Ch 0 (1 kHz, 8-bit)
-#define PIN_MOTOR_L_IN1     26
-#define PIN_MOTOR_L_IN2     27
+// Optional discrete pins disabled on Full PinOuts PCB (IO2 & IO4 are U5 Motor2A!)
+#define HAS_GRIP_SWITCH      0
+#define HAS_STATUS_LED       0
 
-#define PIN_MOTOR_R_EN      13   // LEDC HS Timer 0, Ch 1 (1 kHz, 8-bit)
-#define PIN_MOTOR_R_IN1     14
-#define PIN_MOTOR_R_IN2      5   // Relocated from 23 (now UC2 TRIG); harmless while EN=13 is LOW
+// --- Drive Motors: 2x TB6612FNG (4 independent channels; STBY wired to 3V3) ---
+// U4 (Front Driver): M1 Motor1A = Front-Left, M2 Motor1B = Front-Right
+#define PIN_M_FL_PWM        25   // U4 PWMA — LEDC HS Timer 0, Ch 0 (20 kHz, 8-bit)
+#define PIN_M_FL_IN1        27   // U4 AIN1
+#define PIN_M_FL_IN2        26   // U4 AIN2
 
-// Robotic Arm Servos: 4x MG996R (External 5V Buck Converter ONLY + Common GND!)
-#define PIN_SERVO_BASE      16   // LEDC HS Timer 1, Ch 2 (50 Hz, 16-bit) — Full Metal
-#define PIN_SERVO_SHOULDER  17   // LEDC HS Timer 1, Ch 3 (50 Hz, 16-bit) — Full Metal
-#define PIN_SERVO_ELBOW     18   // LEDC HS Timer 2, Ch 4 (50 Hz, 16-bit) — Relocated from 21 (UC3 TRIG)
-#define PIN_SERVO_GRIPPER   19   // LEDC HS Timer 2, Ch 5 (50 Hz, 16-bit) — Relocated from 22 (UC3 ECHO)
+#define PIN_M_FR_PWM        13   // U4 PWMB — LEDC HS Timer 0, Ch 1 (20 kHz, 8-bit)
+#define PIN_M_FR_IN1        14   // U4 BIN1
+#define PIN_M_FR_IN2        12   // U4 BIN2 (MTDI strapping pin: TB6612FNG input has internal pull-down)
 
-// Line Sensors: 3x TCRT5000 (from PinOuts.jpg — U6/U7/U8, 3V3 powered, ADC1 Bluetooth-safe!)
+// U5 (Rear Driver): M3 Motor2A = Rear-Left, M4 Motor2B = Rear-Right
+#define PIN_M_RL_PWM        15   // U5 PWMA — LEDC HS Timer 1, Ch 2 (20 kHz, 8-bit)
+#define PIN_M_RL_IN1         4   // U5 AIN1
+#define PIN_M_RL_IN2         2   // U5 AIN2 (built-in LED pin — DO NOT toggle as Status LED!)
+
+#define PIN_M_RR_PWM         5   // U5 PWMB — LEDC HS Timer 1, Ch 3 (20 kHz, 8-bit)
+#define PIN_M_RR_IN1        16   // U5 BIN1
+#define PIN_M_RR_IN2        17   // U5 BIN2
+
+// --- Shared Custom I2C Bus: J1 PCA9685 (0x40) + J2 MPU-6050 (0x68) ---
+#define PIN_I2C_SDA         18   // J1 Pin 3 (PCA9685 SDA) & J2 Pin 5 (MPU-6050 SDA)
+#define PIN_I2C_SCL         19   // J1 Pin 4 (PCA9685 SCL) & J2 Pin 6 (MPU-6050 SCL)
+#define I2C_CLOCK_HZ    400000UL
+#define I2C_TIMEOUT_MS       5   // Prevents I2C wire disconnect from hanging loop()
+
+#define I2C_PCA9685_ADDR  0x40   // Default PCA9685 address (A0..A5 open)
+#define I2C_MPU6050_ADDR  0x68   // Default GY-521 MPU-6050 address (AD0 open/GND)
+
+// PCA9685 Servo Output Channels (0..15) for 4x MG996R Robotic Arm
+// Power PCA9685 V+ screw terminal from external high-current 5V Buck Converter!
+#define PCA_CH_SERVO_BASE     0  // Full Metal MG996R
+#define PCA_CH_SERVO_SHOULDER 1  // Full Metal MG996R
+#define PCA_CH_SERVO_ELBOW    2  // Full Metal MG996R
+#define PCA_CH_SERVO_GRIPPER  3  // Half Metal MG996R
+
+// --- Line Sensors: 3x TCRT5000 (U6/U7/U8 — 3V3 powered, ADC1 Bluetooth-safe!) ---
 #define PIN_IR_LEFT         39   // U6 IR1 (VN / ADC1_CH3)
 #define PIN_IR_CENTER       34   // U7 IR2 (ADC1_CH6)
 #define PIN_IR_RIGHT        35   // U8 IR3 (ADC1_CH7)
 
-// Ultrasonics: 3x HC-SR04 (from PinOuts 2.jpg — U9/U10/U11, +5V, 1k/(1k+1k) ECHO dividers!)
+// --- Ultrasonics: 3x HC-SR04 (U9/U10/U11 — +5V, 1k/(1k+1k) ECHO dividers!) ---
 #define PIN_US_FRONT_TRIG   32   // U9  UC1 TRIG (sequential phase 0)
 #define PIN_US_FRONT_ECHO   33   // U9  UC1 ECHO (1k/2k divider -> 3.33V, ISR CHANGE)
 #define PIN_US_LEFT_TRIG    23   // U10 UC2 TRIG (sequential phase 1 — zero crosstalk!)
@@ -56,47 +81,41 @@
 #define PIN_US_RIGHT_TRIG   21   // U11 UC3 TRIG (sequential phase 2 — zero crosstalk!)
 #define PIN_US_RIGHT_ECHO   22   // U11 UC3 ECHO (1k/2k divider -> 3.33V, ISR CHANGE)
 
-// Grip Load Microswitch (INPUT_PULLUP, Active LOW when 20 g load is held)
-#define PIN_GRIP_SWITCH      4
-
-// Status LED (Built-in ESP32 DevKit V1 blue LED)
-#define PIN_STATUS_LED       2
-
 // ============================================================================
-//  2. ESP32 ARDUINO CORE 2.0.17 LEDC CHANNEL & TIMER ALLOCATION
+//  2. ESP32 ARDUINO CORE 2.0.17 LEDC CHANNEL & TIMER ALLOCATION (TB6612FNG)
 // ============================================================================
 
-// HS Timer 0: DC Motors (1,000 Hz, 8-bit: 0..255)
-#define LEDC_CH_MOTOR_L        0
-#define LEDC_CH_MOTOR_R        1
-#define LEDC_MOTOR_FREQ_HZ  1000
-#define LEDC_MOTOR_RES_BITS    8
-
-// HS Timer 1 & 2: Servos (50 Hz, 16-bit: 0..65535 -> ~0.3 us/count precision)
-#define LEDC_CH_SERVO_BASE     2
-#define LEDC_CH_SERVO_SHOULDER 3
-#define LEDC_CH_SERVO_ELBOW    4
-#define LEDC_CH_SERVO_GRIPPER  5
-#define LEDC_SERVO_FREQ_HZ    50
-#define LEDC_SERVO_RES_BITS   16
+// HS Timer 0 & 1: 4 independent TB6612FNG MOSFET PWM channels (20 kHz, 8-bit: silent!)
+#define LEDC_CH_M_FL         0
+#define LEDC_CH_M_FR         1
+#define LEDC_CH_M_RL         2
+#define LEDC_CH_M_RR         3
+#define LEDC_MOTOR_FREQ_HZ 20000
+#define LEDC_MOTOR_RES_BITS  8
 
 // ============================================================================
-//  3. CALIBRATION CONSTANTS (Verify & update during bench bring-up)
+//  3. CALIBRATION CONSTANTS (Verify & tune during bench bring-up via Serial '?')
 // ============================================================================
 
-// Motor polarity flags (flip to true if a side runs backward during bench test 'm')
-static const bool     MOTOR_L_INVERT     = false;
-static const bool     MOTOR_R_INVERT     = false;
-static const int      MOTOR_PWM_MAX      = 255;
-static const int      MOTOR_DEADBAND_PWM = 25;    // Below this, JGA25-370 stalls; clamp to 0
-static const uint32_t MOTOR_SLEW_MS      = 10UL;  // Slew-rate update interval
-static int            s_motorSlewStep    = 20;    // Max PWM change per 10 ms (smooth for 20 g load)
+// Per-wheel polarity flags (flip to true if that wheel spins backward in bench test 'm')
+static const bool     MOTOR_FL_INVERT     = false; // U4 M1 Motor1A
+static const bool     MOTOR_FR_INVERT     = false; // U4 M2 Motor1B
+static const bool     MOTOR_RL_INVERT     = false; // U5 M3 Motor2A
+static const bool     MOTOR_RR_INVERT     = false; // U5 M4 Motor2B
 
-// MG996R PWM pulse bounds (microseconds)
-static const float    SERVO_MIN_US       = 500.0f;
-static const float    SERVO_MAX_US       = 2500.0f;
-static const uint32_t SERVO_STEP_MS      = 20UL;  // 50 Hz servo interpolation frame
-static const float    SERVO_MAX_DEG_STEP = 2.0f;  // ~100 deg/s smooth speed (no load whip!)
+static const int      MOTOR_PWM_MAX       = 255;
+static const int      MOTOR_DEADBAND_PWM  = 22;    // Below this, JGA25-370 stalls; clamp to 0
+static const uint32_t MOTOR_SLEW_MS       = 10UL;  // Slew-rate update interval
+static int            s_motorSlewStep     = 20;    // Max PWM change per 10 ms (smooth for 20 g load)
+
+// PCA9685 50 Hz servo timing (12-bit: 0..4095 counts per 20,000 us period)
+// Prescale = round(25,000,000 / (4096 * 50)) - 1 = 121 (tweak to 126 if 26 MHz clone osc)
+static const uint8_t  PCA9685_PRESCALE_50HZ = 121;
+static const float    SERVO_MIN_US          = 500.0f;
+static const float    SERVO_MAX_US          = 2500.0f;
+static const uint32_t SERVO_STEP_MS         = 20UL;  // 50 Hz servo interpolation frame
+static const uint32_t SERVO_REFRESH_MS      = 250UL; // Periodic I2C refresh heartbeat
+static const float    SERVO_MAX_DEG_STEP    = 2.0f;  // ~100 deg/s smooth speed (no load whip!)
 
 // HARD SERVO LIMITS — ENFORCES RULE 2 (MAX 50 CM VERTICAL HEIGHT AT ALL TIMES)
 // Bench-verify with a tape measure before competition and tighten if needed!
@@ -114,24 +133,33 @@ static const float ARM_POSES[5][4] = {
   { 90.0f,  35.0f,  55.0f, GRIPPER_OPEN_DEG   }, // POSE_HOME_STOW
   { 90.0f,  85.0f,  75.0f, GRIPPER_OPEN_DEG   }, // POSE_PICKUP_READY
   { 90.0f,  60.0f,  75.0f, GRIPPER_CLOSED_DEG }, // POSE_CARRY_SAFE (strictly off chassis!)
-  { 90.0f,  95.0f,  80.0f, GRIPPER_CLOSED_DEG }, // POSE_DEPOSIT (driver opens with combo)
+  { 90.0f,  95.0f,  80.0f, GRIPPER_CLOSED_DEG }, // POSE_DEPOSIT (driver opens with L1+Circle)
   { 90.0f,  45.0f,  60.0f, GRIPPER_CLOSED_DEG }  // POSE_COMBAT_TUCK (low-CG, load off deck)
 };
 
+// MPU-6050 IMU configuration (J2, I2C 0x68, +-500 deg/s gyro, +-4 g accel, 44 Hz DLPF)
+// Yaw sign convention: positive = clockwise (Right), negative = counter-clockwise (Left).
+// Standard component-side-UP GY-521 needs -1.0f; flip to +1.0f if mounted upside down.
+static const float    IMU_YAW_SIGN          = -1.0f;
+static const float    IMU_GYRO_LSB_PER_DPS  = 65.5f;   // +-500 deg/s range (GYRO_CONFIG=0x08)
+static const float    IMU_ACCEL_LSB_PER_G   = 8192.0f; // +-4 g range (ACCEL_CONFIG=0x08)
+static const float    IMU_YAW_DEADBAND_DPS  = 0.35f;   // Eliminates stationary drift
+static const uint32_t IMU_SAMPLE_MS         = 10UL;    // 100 Hz non-blocking I2C poll
+static const uint16_t IMU_CAL_SAMPLES       = 120U;    // ~1.2 s stationary bias calibration
+static const uint32_t IMU_CAL_MAX_MS        = 4500UL;  // Upper bound if bumped during boot
+static const uint8_t  IMU_MAX_ERR_STREAK    = 10U;     // Mark offline after 100 ms I2C loss
+
 // HC-SR04 non-blocking 3-phase round-robin ultrasonic timing (zero crosstalk!)
-static const uint32_t US_PING_INTERVAL_MS   = 25UL;   // Front -> Left -> Right (each updates ~13.3 Hz)
-static const uint32_t US_ECHO_MIN_US        = 120UL;  // ~2 cm minimum valid echo
-static const uint32_t US_ECHO_MAX_US        = 23200UL;// ~400 cm maximum valid echo
-static const uint32_t US_STALE_TIMEOUT_MS   = 220UL;  // Mark invalid if no echo within ~3 cycles
+static const uint32_t US_PING_INTERVAL_MS   = 25UL;    // Front -> Left -> Right (~13.3 Hz each)
+static const uint32_t US_ECHO_MIN_US        = 120UL;   // ~2 cm minimum valid echo
+static const uint32_t US_ECHO_MAX_US        = 23200UL; // ~400 cm maximum valid echo
+static const uint32_t US_STALE_TIMEOUT_MS   = 220UL;   // Mark invalid if no echo within ~3 cycles
 static const float    US_MAX_RANGE_CM       = 400.0f;
 
 // TCRT5000 IR configuration (matte white board, 25 mm black line)
-static const bool     IR_BLACK_IS_HIGH      = true;   // Set false if module outputs LOW on black
-static const uint32_t IR_SAMPLE_INTERVAL_MS = 5UL;    // 200 Hz sampling
-static uint16_t       s_irThresh[3]         = { 2000, 2000, 2000 }; // L, C, R (12-bit 0..4095)
-
-// Grip microswitch debounce
-static const uint32_t GRIP_DEBOUNCE_MS      = 40UL;
+static const bool     IR_BLACK_IS_HIGH      = true;    // Set false if module outputs LOW on black
+static const uint32_t IR_SAMPLE_INTERVAL_MS = 5UL;     // 200 Hz sampling
+static uint16_t       s_irThresh[3]         = { 2000, 2000, 2000 }; // IR1(L), IR2(C), IR3(R)
 
 // ============================================================================
 //  4. INTERNAL HARDWARE STATE & THREAD-SAFE ISR STRUCTURES
@@ -139,23 +167,53 @@ static const uint32_t GRIP_DEBOUNCE_MS      = 40UL;
 
 static portMUX_TYPE s_hwMux = portMUX_INITIALIZER_UNLOCKED;
 
-// --- Motors ---
-static int      s_motorTargetL  = 0;
-static int      s_motorTargetR  = 0;
-static int      s_motorCurrentL = 0;
-static int      s_motorCurrentR = 0;
-static uint32_t s_lastMotorMs   = 0;
+// --- 4 Independent TB6612FNG Motors (0=FL, 1=FR, 2=RL, 3=RR) ---
+struct MotorHwPinMap {
+  uint8_t in1;
+  uint8_t in2;
+  uint8_t pwmPin;
+  uint8_t ledcCh;
+  bool    invert;
+};
 
-// --- Servos ---
-static const uint8_t SERVO_LEDC_CH[4] = {
-  LEDC_CH_SERVO_BASE, LEDC_CH_SERVO_SHOULDER, LEDC_CH_SERVO_ELBOW, LEDC_CH_SERVO_GRIPPER
+static const MotorHwPinMap MOTOR_HW[4] = {
+  { PIN_M_FL_IN1, PIN_M_FL_IN2, PIN_M_FL_PWM, LEDC_CH_M_FL, MOTOR_FL_INVERT }, // 0: U4 M1 FL
+  { PIN_M_FR_IN1, PIN_M_FR_IN2, PIN_M_FR_PWM, LEDC_CH_M_FR, MOTOR_FR_INVERT }, // 1: U4 M2 FR
+  { PIN_M_RL_IN1, PIN_M_RL_IN2, PIN_M_RL_PWM, LEDC_CH_M_RL, MOTOR_RL_INVERT }, // 2: U5 M3 RL
+  { PIN_M_RR_IN1, PIN_M_RR_IN2, PIN_M_RR_PWM, LEDC_CH_M_RR, MOTOR_RR_INVERT }  // 3: U5 M4 RR
 };
-static const uint8_t SERVO_PINS[4] = {
-  PIN_SERVO_BASE, PIN_SERVO_SHOULDER, PIN_SERVO_ELBOW, PIN_SERVO_GRIPPER
+
+static int      s_motorTarget[4]  = { 0, 0, 0, 0 };
+static int      s_motorCurrent[4] = { 0, 0, 0, 0 };
+static uint32_t s_lastMotorMs     = 0;
+
+// --- PCA9685 Servos ---
+static const uint8_t PCA_SERVO_CH[4] = {
+  PCA_CH_SERVO_BASE, PCA_CH_SERVO_SHOULDER, PCA_CH_SERVO_ELBOW, PCA_CH_SERVO_GRIPPER
 };
-static float    s_servoCurDeg[4] = { 90.0f, 35.0f, 55.0f, GRIPPER_OPEN_DEG };
-static float    s_servoTgtDeg[4] = { 90.0f, 35.0f, 55.0f, GRIPPER_OPEN_DEG };
-static uint32_t s_lastServoMs    = 0;
+static bool     s_pcaOnline         = false;
+static float    s_servoCurDeg[4]    = { 90.0f, 35.0f, 55.0f, GRIPPER_OPEN_DEG };
+static float    s_servoTgtDeg[4]    = { 90.0f, 35.0f, 55.0f, GRIPPER_OPEN_DEG };
+static uint16_t s_servoLastTicks[4] = { 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+static uint32_t s_lastServoMs       = 0;
+static uint32_t s_lastServoRefreshMs = 0;
+
+// --- MPU-6050 IMU ---
+static bool     s_imuOnline        = false;
+static bool     s_imuCalibrated    = false;
+static bool     s_imuCalActive     = false;
+static uint16_t s_imuCalCount      = 0;
+static float    s_imuBiasSum       = 0.0f;
+static uint32_t s_imuCalStartMs    = 0;
+static float    s_imuGyroZBias     = 0.0f;
+static float    s_imuYawDeg        = 0.0f;
+static float    s_imuYawRateDps    = 0.0f;
+static float    s_imuPitchDeg      = 0.0f;
+static float    s_imuRollDeg       = 0.0f;
+static float    s_imuAccelMagG     = 1.0f;
+static uint32_t s_lastImuMs        = 0;
+static uint32_t s_lastImuUs        = 0;
+static uint8_t  s_imuErrStreak     = 0;
 
 // --- Ultrasonic ISRs + 3-Sample Median Filter ---
 struct UsChannelState {
@@ -170,30 +228,21 @@ struct UsChannelState {
   bool              valid;
 };
 
-static UsChannelState s_usFront     = {};
-static UsChannelState s_usLeft      = {};
-static UsChannelState s_usRight     = {};
+static UsChannelState s_usFront      = {};
+static UsChannelState s_usLeft       = {};
+static UsChannelState s_usRight      = {};
 static uint32_t       s_lastUsPingMs = 0;
-static uint8_t        s_usPingPhase  = 0; // 0 = Front, 1 = Left, 2 = Right
+static uint8_t        s_usPingPhase  = 0; // 0 = UC1 Front, 1 = UC2 Left, 2 = UC3 Right
 
 // --- IR Array ---
 static uint16_t s_irRaw[3]      = { 0, 0, 0 };
 static uint8_t  s_irMask        = 0;
 static uint32_t s_lastIrMs      = 0;
 
-// --- Grip Switch Debouncer ---
-static bool     s_gripRawPrev    = false;
-static bool     s_gripDebounced  = false;
-static uint32_t s_gripDebounceMs = 0;
-
-// --- Status LED ---
-static uint32_t s_lastLedToggleMs = 0;
-static bool     s_ledState        = false;
-
 // --- Non-Blocking Serial Bench-Test State Machine ---
 static bool     s_diagStreamOn    = false;
 static uint32_t s_lastDiagPrintMs = 0;
-static uint8_t  s_motorTestStep   = 0;   // 0 = idle, 1..4 = L-fwd, L-rev, R-fwd, R-rev
+static uint8_t  s_motorTestStep   = 0;   // 0=idle, 1=FL, 2=FR, 3=RL, 4=RR (each fwd)
 static uint32_t s_motorTestMs     = 0;
 static char     s_serialBuf[48];
 static uint8_t  s_serialLen       = 0;
@@ -222,19 +271,198 @@ void IRAM_ATTR isrUsLeftEcho()  { handleUsEchoIsr(s_usLeft,  PIN_US_LEFT_ECHO); 
 void IRAM_ATTR isrUsRightEcho() { handleUsEchoIsr(s_usRight, PIN_US_RIGHT_ECHO); }
 
 // ============================================================================
-//  6. INTERNAL MOTOR & SERVO LOW-LEVEL DRIVERS
+//  6. INTERNAL I2C DRIVERS — PCA9685 (0x40) & MPU-6050 (0x68) (Zero Extra Libs!)
 // ============================================================================
 
-static uint32_t servoDegToDuty16(float deg) {
+static bool i2cWriteReg8(uint8_t addr, uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(val);
+  return (Wire.endTransmission() == 0);
+}
+
+static bool initPca9685() {
+  Wire.beginTransmission(I2C_PCA9685_ADDR);
+  if (Wire.endTransmission() != 0) {
+    s_pcaOnline = false;
+    return false;
+  }
+
+  // Enter SLEEP mode to configure 50 Hz prescaler (datasheet section 7.3.1)
+  bool ok = true;
+  ok &= i2cWriteReg8(I2C_PCA9685_ADDR, 0x00, 0x10); // MODE1: SLEEP=1
+  ok &= i2cWriteReg8(I2C_PCA9685_ADDR, 0xFE, PCA9685_PRESCALE_50HZ);
+  ok &= i2cWriteReg8(I2C_PCA9685_ADDR, 0x01, 0x04); // MODE2: OUTDRV=1 (totem-pole)
+  ok &= i2cWriteReg8(I2C_PCA9685_ADDR, 0x00, 0x20); // MODE1: Wake + Auto-Increment
+  delayMicroseconds(600);                            // Required >500 us oscillator settle (setup only)
+  ok &= i2cWriteReg8(I2C_PCA9685_ADDR, 0x00, 0xA0); // MODE1: RESTART | Auto-Increment
+
+  s_pcaOnline = ok;
+  return ok;
+}
+
+static uint16_t servoDegToPcaTicks(float deg) {
   if (deg < 0.0f)   deg = 0.0f;
   if (deg > 180.0f) deg = 180.0f;
   const float pulseUs = SERVO_MIN_US + (deg / 180.0f) * (SERVO_MAX_US - SERVO_MIN_US);
-  return (uint32_t)((pulseUs * 65535.0f) / 20000.0f);
+  long ticks = (long)(pulseUs * 4096.0f / 20000.0f + 0.5f);
+  if (ticks < 80)  ticks = 80;
+  if (ticks > 550) ticks = 550;
+  return (uint16_t)ticks;
 }
 
-static void writeServoHw(uint8_t idx, float deg) {
-  ledcWrite(SERVO_LEDC_CH[idx], servoDegToDuty16(deg));
+static void writeServoHw(uint8_t idx, float deg, bool forceWrite) {
+  if (!s_pcaOnline || idx >= 4) {
+    return;
+  }
+  const uint16_t offTicks = servoDegToPcaTicks(deg);
+  if (!forceWrite && offTicks == s_servoLastTicks[idx]) {
+    return;
+  }
+
+  const uint8_t baseReg = (uint8_t)(0x06U + 4U * PCA_SERVO_CH[idx]);
+  Wire.beginTransmission(I2C_PCA9685_ADDR);
+  Wire.write(baseReg);
+  Wire.write((uint8_t)0x00);                     // LEDn_ON_L  = 0
+  Wire.write((uint8_t)0x00);                     // LEDn_ON_H  = 0 (always active!)
+  Wire.write((uint8_t)(offTicks & 0xFFU));       // LEDn_OFF_L
+  Wire.write((uint8_t)((offTicks >> 8) & 0x0FU));// LEDn_OFF_H (bit4 FULL_OFF stays 0!)
+  if (Wire.endTransmission() == 0) {
+    s_servoLastTicks[idx] = offTicks;
+  }
 }
+
+static bool initMpu6050(uint32_t nowMs) {
+  Wire.beginTransmission(I2C_MPU6050_ADDR);
+  if (Wire.endTransmission() != 0) {
+    s_imuOnline     = false;
+    s_imuCalibrated = false;
+    s_imuCalActive  = false;
+    return false;
+  }
+
+  bool ok = true;
+  ok &= i2cWriteReg8(I2C_MPU6050_ADDR, 0x6B, 0x01); // PWR_MGMT_1: Wake, PLL X-gyro clock
+  ok &= i2cWriteReg8(I2C_MPU6050_ADDR, 0x1A, 0x03); // CONFIG: DLPF ~44 Hz (rejects motor vibration)
+  ok &= i2cWriteReg8(I2C_MPU6050_ADDR, 0x19, 0x09); // SMPLRT_DIV: 100 Hz internal sample rate
+  ok &= i2cWriteReg8(I2C_MPU6050_ADDR, 0x1B, 0x08); // GYRO_CONFIG: +-500 deg/s
+  ok &= i2cWriteReg8(I2C_MPU6050_ADDR, 0x1C, 0x08); // ACCEL_CONFIG: +-4 g
+
+  s_imuOnline     = ok;
+  s_imuErrStreak  = 0;
+  s_lastImuMs     = nowMs;
+  s_lastImuUs     = micros();
+
+  if (ok) {
+    startImuCalibration();
+  }
+  return ok;
+}
+
+static void updateMpu6050(uint32_t nowMs) {
+  if (!s_imuOnline) {
+    return;
+  }
+  if (nowMs - s_lastImuMs < IMU_SAMPLE_MS) {
+    return;
+  }
+  s_lastImuMs = nowMs;
+
+  const uint32_t nowUs = micros();
+  float dtSec = (float)(nowUs - s_lastImuUs) * 1.0e-6f;
+  s_lastImuUs = nowUs;
+  if (dtSec < 0.001f) dtSec = 0.001f;
+  if (dtSec > 0.050f) dtSec = 0.050f;
+
+  Wire.beginTransmission(I2C_MPU6050_ADDR);
+  Wire.write((uint8_t)0x3B); // ACCEL_XOUT_H
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom((uint8_t)I2C_MPU6050_ADDR, (uint8_t)14) != 14) {
+    s_imuErrStreak++;
+    if (s_imuErrStreak >= IMU_MAX_ERR_STREAK) {
+      s_imuOnline = false;
+      Serial.println(F("[IMU] MPU-6050 I2C timeout — marked OFFLINE (timed fallback active)."));
+    }
+    return;
+  }
+  s_imuErrStreak = 0;
+
+  uint8_t raw[14];
+  for (uint8_t i = 0; i < 14; i++) {
+    raw[i] = (uint8_t)Wire.read();
+  }
+
+  const int16_t axRaw = (int16_t)((raw[0]  << 8) | raw[1]);
+  const int16_t ayRaw = (int16_t)((raw[2]  << 8) | raw[3]);
+  const int16_t azRaw = (int16_t)((raw[4]  << 8) | raw[5]);
+  // raw[6..7] = temperature (unused)
+  const int16_t gzRaw = (int16_t)((raw[12] << 8) | raw[13]);
+
+  const float axG = (float)axRaw / IMU_ACCEL_LSB_PER_G;
+  const float ayG = (float)ayRaw / IMU_ACCEL_LSB_PER_G;
+  const float azG = (float)azRaw / IMU_ACCEL_LSB_PER_G;
+
+  s_imuAccelMagG = sqrtf(axG * axG + ayG * ayG + azG * azG);
+  s_imuPitchDeg  = atan2f(-axG, sqrtf(ayG * ayG + azG * azG)) * 57.2957795f;
+  s_imuRollDeg   = atan2f(ayG, azG) * 57.2957795f;
+
+  const float rawGzDps = (float)gzRaw / IMU_GYRO_LSB_PER_DPS;
+
+  // Non-blocking stationary gyro-Z zero-bias calibration
+  if (s_imuCalActive) {
+    if (fabsf(rawGzDps) > 25.0f && (nowMs - s_imuCalStartMs < IMU_CAL_MAX_MS - 1000UL)) {
+      // Robot moved while calibrating: restart cleanly so bias is accurate
+      s_imuCalCount = 0;
+      s_imuBiasSum  = 0.0f;
+      return;
+    }
+    s_imuBiasSum += rawGzDps;
+    s_imuCalCount++;
+
+    if (s_imuCalCount >= IMU_CAL_SAMPLES || (nowMs - s_imuCalStartMs >= IMU_CAL_MAX_MS)) {
+      s_imuGyroZBias  = (s_imuCalCount > 0) ? (s_imuBiasSum / (float)s_imuCalCount) : 0.0f;
+      s_imuCalActive  = false;
+      s_imuCalibrated = true;
+      s_imuYawDeg     = 0.0f;
+      s_imuYawRateDps = 0.0f;
+      Serial.print(F("[IMU] MPU-6050 calibrated | gyroZ bias = "));
+      Serial.print(s_imuGyroZBias, 3);
+      Serial.println(F(" deg/s"));
+    }
+    return;
+  }
+
+  // Integrate yaw heading with small stationary deadband
+  float rateDps = (rawGzDps - s_imuGyroZBias) * IMU_YAW_SIGN;
+  if (fabsf(rateDps) < IMU_YAW_DEADBAND_DPS) {
+    rateDps = 0.0f;
+  }
+  s_imuYawRateDps = rateDps;
+  s_imuYawDeg    += rateDps * dtSec;
+}
+
+static void scanI2cBus() {
+  Serial.println(F("[BENCH] Scanning I2C bus (SDA=IO18, SCL=IO19)..."));
+  uint8_t found = 0;
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.print(F("  -> Found 0x"));
+      if (addr < 16) Serial.print('0');
+      Serial.print(addr, HEX);
+      if (addr == I2C_PCA9685_ADDR) Serial.print(F(" (PCA9685 Servos)"));
+      if (addr == I2C_MPU6050_ADDR) Serial.print(F(" (MPU-6050 IMU)"));
+      Serial.println();
+      found++;
+    }
+  }
+  if (found == 0) {
+    Serial.println(F("  -> No I2C devices responded! Check 3V3 (P4), GND, IO18/IO19."));
+  }
+}
+
+// ============================================================================
+//  7. INTERNAL MOTOR (TB6612FNG) & SERVO (PCA9685) LOW-LEVEL DRIVERS
+// ============================================================================
 
 static void clampArmTargets() {
   for (uint8_t i = 0; i < 4; i++) {
@@ -252,28 +480,27 @@ static void clampArmTargets() {
   }
 }
 
-static void applyMotorSideRaw(uint8_t in1Pin, uint8_t in2Pin, uint8_t ledcCh,
-                              int pwm, bool invert) {
-  if (pwm > MOTOR_PWM_MAX)  pwm = MOTOR_PWM_MAX;
+static void applyTb6612ChannelRaw(const MotorHwPinMap &m, int pwm) {
+  if (pwm >  MOTOR_PWM_MAX) pwm =  MOTOR_PWM_MAX;
   if (pwm < -MOTOR_PWM_MAX) pwm = -MOTOR_PWM_MAX;
 
   if (abs(pwm) < MOTOR_DEADBAND_PWM) {
-    // Coast stop (zero current draw, gentle on load)
-    digitalWrite(in1Pin, LOW);
-    digitalWrite(in2Pin, LOW);
-    ledcWrite(ledcCh, 0);
+    // TB6612FNG Coast / Stop (IN1=LOW, IN2=LOW, PWM=0 -> High-Z)
+    digitalWrite(m.in1, LOW);
+    digitalWrite(m.in2, LOW);
+    ledcWrite(m.ledcCh, 0);
     return;
   }
 
-  const int signedCmd = invert ? -pwm : pwm;
+  const int signedCmd = m.invert ? -pwm : pwm;
   if (signedCmd > 0) {
-    digitalWrite(in1Pin, HIGH);
-    digitalWrite(in2Pin, LOW);
-    ledcWrite(ledcCh, (uint32_t)signedCmd);
+    digitalWrite(m.in1, HIGH);
+    digitalWrite(m.in2, LOW);
+    ledcWrite(m.ledcCh, (uint32_t)signedCmd);
   } else {
-    digitalWrite(in1Pin, LOW);
-    digitalWrite(in2Pin, HIGH);
-    ledcWrite(ledcCh, (uint32_t)(-signedCmd));
+    digitalWrite(m.in1, LOW);
+    digitalWrite(m.in2, HIGH);
+    ledcWrite(m.ledcCh, (uint32_t)(-signedCmd));
   }
 }
 
@@ -283,20 +510,14 @@ static void updateMotorsSlew(uint32_t nowMs) {
   }
   s_lastMotorMs = nowMs;
 
-  int diffL = s_motorTargetL - s_motorCurrentL;
-  if      (diffL >  s_motorSlewStep) s_motorCurrentL += s_motorSlewStep;
-  else if (diffL < -s_motorSlewStep) s_motorCurrentL -= s_motorSlewStep;
-  else                               s_motorCurrentL  = s_motorTargetL;
+  for (uint8_t i = 0; i < 4; i++) {
+    const int diff = s_motorTarget[i] - s_motorCurrent[i];
+    if      (diff >  s_motorSlewStep) s_motorCurrent[i] += s_motorSlewStep;
+    else if (diff < -s_motorSlewStep) s_motorCurrent[i] -= s_motorSlewStep;
+    else                              s_motorCurrent[i]  = s_motorTarget[i];
 
-  int diffR = s_motorTargetR - s_motorCurrentR;
-  if      (diffR >  s_motorSlewStep) s_motorCurrentR += s_motorSlewStep;
-  else if (diffR < -s_motorSlewStep) s_motorCurrentR -= s_motorSlewStep;
-  else                               s_motorCurrentR  = s_motorTargetR;
-
-  applyMotorSideRaw(PIN_MOTOR_L_IN1, PIN_MOTOR_L_IN2, LEDC_CH_MOTOR_L,
-                    s_motorCurrentL, MOTOR_L_INVERT);
-  applyMotorSideRaw(PIN_MOTOR_R_IN1, PIN_MOTOR_R_IN2, LEDC_CH_MOTOR_R,
-                    s_motorCurrentR, MOTOR_R_INVERT);
+    applyTb6612ChannelRaw(MOTOR_HW[i], s_motorCurrent[i]);
+  }
 }
 
 static void updateServosSmooth(uint32_t nowMs) {
@@ -304,6 +525,11 @@ static void updateServosSmooth(uint32_t nowMs) {
     return;
   }
   s_lastServoMs = nowMs;
+
+  const bool forceRefresh = (nowMs - s_lastServoRefreshMs >= SERVO_REFRESH_MS);
+  if (forceRefresh) {
+    s_lastServoRefreshMs = nowMs;
+  }
 
   clampArmTargets();
   for (uint8_t i = 0; i < 4; i++) {
@@ -315,12 +541,12 @@ static void updateServosSmooth(uint32_t nowMs) {
     } else {
       s_servoCurDeg[i] = s_servoTgtDeg[i];
     }
-    writeServoHw(i, s_servoCurDeg[i]);
+    writeServoHw(i, s_servoCurDeg[i], forceRefresh);
   }
 }
 
 // ============================================================================
-//  7. INTERNAL SENSOR SERVICING (3-Channel Independent Ultrasonics, IR, Grip)
+//  8. INTERNAL SENSOR SERVICING (3-Channel Independent Ultrasonics & IR)
 // ============================================================================
 
 static float median3(float a, float b, float c) {
@@ -377,7 +603,7 @@ static void updateUltrasonics(uint32_t nowMs) {
   }
   s_lastUsPingMs = nowMs;
 
-  // Strictly sequential 3-phase round-robin (Front -> Left -> Right):
+  // Strictly sequential 3-phase round-robin (UC1 Front -> UC2 Left -> UC3 Right):
   // Zero acoustic crosstalk in narrow 35 cm maze corridors!
   if (s_usPingPhase == 0) {
     portENTER_CRITICAL(&s_hwMux);
@@ -415,30 +641,17 @@ static void updateIrArray(uint32_t nowMs) {
     const bool isBlack = IR_BLACK_IS_HIGH ? (s_irRaw[i] >= s_irThresh[i])
                                           : (s_irRaw[i] <= s_irThresh[i]);
     if (isBlack) {
-      mask |= (uint8_t)(1U << (2 - i)); // bit2=Left, bit1=Center, bit0=Right
+      mask |= (uint8_t)(1U << (2 - i)); // bit2=IR1(Left), bit1=IR2(Center), bit0=IR3(Right)
     }
   }
   s_irMask = mask;
-}
-
-static void updateGripSwitch(uint32_t nowMs) {
-  // Active LOW microswitch wired to GND with INPUT_PULLUP
-  const bool rawPressed = (digitalRead(PIN_GRIP_SWITCH) == LOW);
-  if (rawPressed != s_gripRawPrev) {
-    s_gripRawPrev    = rawPressed;
-    s_gripDebounceMs = nowMs;
-  }
-  if (nowMs - s_gripDebounceMs >= GRIP_DEBOUNCE_MS) {
-    s_gripDebounced = rawPressed;
-  }
 }
 
 static void updateBenchMotorSequence(uint32_t nowMs) {
   if (s_motorTestStep == 0) {
     return;
   }
-  const uint32_t elapsed = nowMs - s_motorTestMs;
-  if (elapsed < 700UL) {
+  if (nowMs - s_motorTestMs < 750UL) {
     return;
   }
   s_motorTestMs = nowMs;
@@ -446,59 +659,64 @@ static void updateBenchMotorSequence(uint32_t nowMs) {
 
   switch (s_motorTestStep) {
     case 2:
-      Serial.println(F("[BENCH] Left motors (FL+RL) REVERSE (PWM -120)..."));
-      setMotorTarget(-120, 0);
+      Serial.println(F("[BENCH] U4 M2 Front-Right (FR) FORWARD (+120)..."));
+      setMotorTarget4(0, 120, 0, 0);
       break;
     case 3:
-      Serial.println(F("[BENCH] Right motors (FR+RR) FORWARD (PWM +120)..."));
-      setMotorTarget(0, 120);
+      Serial.println(F("[BENCH] U5 M3 Rear-Left   (RL) FORWARD (+120)..."));
+      setMotorTarget4(0, 0, 120, 0);
       break;
     case 4:
-      Serial.println(F("[BENCH] Right motors (FR+RR) REVERSE (PWM -120)..."));
-      setMotorTarget(0, -120);
+      Serial.println(F("[BENCH] U5 M4 Rear-Right  (RR) FORWARD (+120)..."));
+      setMotorTarget4(0, 0, 0, 120);
       break;
     default:
       s_motorTestStep = 0;
       stopMotorsImmediate();
-      Serial.println(F("[BENCH] Motor bench sequence COMPLETE."));
+      Serial.println(F("[BENCH] 4-wheel TB6612FNG test COMPLETE. Flip MOTOR_*_INVERT if any wheel reversed."));
       break;
   }
 }
 
 // ============================================================================
-//  8. PUBLIC HARDWARE API (Called by TechRumbleRobot.ino & Mode Tabs)
+//  9. PUBLIC HARDWARE API (Called by TechRumbleRobot.ino & Mode Tabs)
 // ============================================================================
 
 void initHardware() {
-  // 1. Motor direction pins OFF first (zero twitch on power-up!)
-  pinMode(PIN_MOTOR_L_IN1, OUTPUT); digitalWrite(PIN_MOTOR_L_IN1, LOW);
-  pinMode(PIN_MOTOR_L_IN2, OUTPUT); digitalWrite(PIN_MOTOR_L_IN2, LOW);
-  pinMode(PIN_MOTOR_R_IN1, OUTPUT); digitalWrite(PIN_MOTOR_R_IN1, LOW);
-  pinMode(PIN_MOTOR_R_IN2, OUTPUT); digitalWrite(PIN_MOTOR_R_IN2, LOW);
+  const uint32_t nowMs = millis();
 
-  // 2. ESP32 Core 2.0.17 LEDC setup — HS Timer 0 for DC motors
-  ledcSetup(LEDC_CH_MOTOR_L, LEDC_MOTOR_FREQ_HZ, LEDC_MOTOR_RES_BITS);
-  ledcAttachPin(PIN_MOTOR_L_EN, LEDC_CH_MOTOR_L);
-  ledcWrite(LEDC_CH_MOTOR_L, 0);
-
-  ledcSetup(LEDC_CH_MOTOR_R, LEDC_MOTOR_FREQ_HZ, LEDC_MOTOR_RES_BITS);
-  ledcAttachPin(PIN_MOTOR_R_EN, LEDC_CH_MOTOR_R);
-  ledcWrite(LEDC_CH_MOTOR_R, 0);
-
-  // 3. ESP32 Core 2.0.17 LEDC setup — HS Timers 1 & 2 for 4x MG996R servos
+  // 1. All 4 TB6612FNG direction pins LOW first (zero twitch on power-up!)
   for (uint8_t i = 0; i < 4; i++) {
-    ledcSetup(SERVO_LEDC_CH[i], LEDC_SERVO_FREQ_HZ, LEDC_SERVO_RES_BITS);
-    ledcAttachPin(SERVO_PINS[i], SERVO_LEDC_CH[i]);
-    s_servoCurDeg[i] = ARM_POSES[POSE_HOME_STOW][i];
-    s_servoTgtDeg[i] = ARM_POSES[POSE_HOME_STOW][i];
+    pinMode(MOTOR_HW[i].in1, OUTPUT); digitalWrite(MOTOR_HW[i].in1, LOW);
+    pinMode(MOTOR_HW[i].in2, OUTPUT); digitalWrite(MOTOR_HW[i].in2, LOW);
+    // ESP32 Core 2.0.17 LEDC setup — 20 kHz 8-bit silent MOSFET PWM
+    ledcSetup(MOTOR_HW[i].ledcCh, LEDC_MOTOR_FREQ_HZ, LEDC_MOTOR_RES_BITS);
+    ledcAttachPin(MOTOR_HW[i].pwmPin, MOTOR_HW[i].ledcCh);
+    ledcWrite(MOTOR_HW[i].ledcCh, 0);
+  }
+
+  // 2. Shared Custom I2C Bus (SDA=IO18, SCL=IO19) for PCA9685 + MPU-6050
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setClock(I2C_CLOCK_HZ);
+  Wire.setTimeOut(I2C_TIMEOUT_MS);
+
+  // 3. PCA9685 16-ch Servo Driver (0x40) -> Smooth initial HOME_STOW pose
+  initPca9685();
+  for (uint8_t i = 0; i < 4; i++) {
+    s_servoCurDeg[i]    = ARM_POSES[POSE_HOME_STOW][i];
+    s_servoTgtDeg[i]    = ARM_POSES[POSE_HOME_STOW][i];
+    s_servoLastTicks[i] = 0xFFFF;
   }
   clampArmTargets();
   for (uint8_t i = 0; i < 4; i++) {
     s_servoCurDeg[i] = s_servoTgtDeg[i];
-    writeServoHw(i, s_servoCurDeg[i]);
+    writeServoHw(i, s_servoCurDeg[i], true);
   }
 
-  // 4. TCRT5000 IR sensors on ADC1 (12-bit, 11 dB attenuation -> 0..3.3 V)
+  // 4. MPU-6050 6-axis IMU (0x68) -> Starts non-blocking stationary calibration
+  initMpu6050(nowMs);
+
+  // 5. TCRT5000 IR sensors on ADC1 (12-bit, 11 dB attenuation -> 0..3.3 V)
   analogReadResolution(12);
   pinMode(PIN_IR_LEFT,   INPUT);
   pinMode(PIN_IR_CENTER, INPUT);
@@ -507,7 +725,7 @@ void initHardware() {
   analogSetPinAttenuation(PIN_IR_CENTER, ADC_11db);
   analogSetPinAttenuation(PIN_IR_RIGHT,  ADC_11db);
 
-  // 5. HC-SR04 Ultrasonics (3 dedicated TRIG outputs LOW + 3 ECHO CHANGE ISRs)
+  // 6. HC-SR04 Ultrasonics (3 dedicated TRIG outputs LOW + 3 ECHO CHANGE ISRs)
   pinMode(PIN_US_FRONT_TRIG, OUTPUT); digitalWrite(PIN_US_FRONT_TRIG, LOW);
   pinMode(PIN_US_LEFT_TRIG,  OUTPUT); digitalWrite(PIN_US_LEFT_TRIG,  LOW);
   pinMode(PIN_US_RIGHT_TRIG, OUTPUT); digitalWrite(PIN_US_RIGHT_TRIG, LOW);
@@ -528,32 +746,26 @@ void initHardware() {
   attachInterrupt(digitalPinToInterrupt(PIN_US_LEFT_ECHO),  isrUsLeftEcho,  CHANGE);
   attachInterrupt(digitalPinToInterrupt(PIN_US_RIGHT_ECHO), isrUsRightEcho, CHANGE);
 
-  // 6. Grip Microswitch (Active LOW to GND)
-  pinMode(PIN_GRIP_SWITCH, INPUT_PULLUP);
-  s_gripDebounced = (digitalRead(PIN_GRIP_SWITCH) == LOW);
-  s_gripRawPrev   = s_gripDebounced;
+  s_lastMotorMs        = nowMs;
+  s_lastServoMs        = nowMs;
+  s_lastServoRefreshMs = nowMs;
+  s_lastUsPingMs       = nowMs;
+  s_lastIrMs           = nowMs;
 
-  // 7. Built-in Status LED
-  pinMode(PIN_STATUS_LED, OUTPUT);
-  digitalWrite(PIN_STATUS_LED, LOW);
-
-  const uint32_t nowMs = millis();
-  s_lastMotorMs    = nowMs;
-  s_lastServoMs    = nowMs;
-  s_lastUsPingMs   = nowMs;
-  s_lastIrMs       = nowMs;
-  s_gripDebounceMs = nowMs;
-
-  Serial.println(F("[HW] Init complete: 2x L298N (1kHz), 4x MG996R (50Hz/16-bit), 3x US (indep TRIG ISR), 3x IR ADC1."));
+  Serial.print(F("[HW] 2x TB6612FNG (4ch 20kHz) | I2C(18/19): PCA9685="));
+  Serial.print(s_pcaOnline ? F("ONLINE") : F("OFFLINE"));
+  Serial.print(F(" MPU6050="));
+  Serial.print(s_imuOnline ? F("ONLINE(calibrating...)") : F("OFFLINE(timed fallback)"));
+  Serial.println(F(" | 3x US ISR | 3x IR ADC1."));
 }
 
 void updateHardware(uint32_t nowMs) {
   updateBenchMotorSequence(nowMs);
   updateMotorsSlew(nowMs);
   updateServosSmooth(nowMs);
+  updateMpu6050(nowMs);
   updateUltrasonics(nowMs);
   updateIrArray(nowMs);
-  updateGripSwitch(nowMs);
 }
 
 void readSensorSnapshot(SensorSnapshot &outSnap) {
@@ -569,7 +781,18 @@ void readSensorSnapshot(SensorSnapshot &outSnap) {
   outSnap.irRawRight        = s_irRaw[2];
   outSnap.irMask            = s_irMask;
 
-  outSnap.gripSwitchPressed = s_gripDebounced;
+  outSnap.yawDeg            = s_imuYawDeg;
+  outSnap.yawRateDps        = s_imuYawRateDps;
+  outSnap.pitchDeg          = s_imuPitchDeg;
+  outSnap.rollDeg           = s_imuRollDeg;
+  outSnap.accelMagG         = s_imuAccelMagG;
+  outSnap.imuOnline         = s_imuOnline;
+  outSnap.imuCalibrated     = s_imuCalibrated;
+
+  outSnap.pcaOnline         = s_pcaOnline;
+
+  outSnap.gripSwitchFitted  = (HAS_GRIP_SWITCH != 0);
+  outSnap.gripSwitchPressed = false;
 }
 
 // --- Motors Public API ---
@@ -580,39 +803,39 @@ void setMotorSlewStep(int stepPer10Ms) {
   s_motorSlewStep = stepPer10Ms;
 }
 
+void setMotorTarget4(int flPwm, int frPwm, int rlPwm, int rrPwm) {
+  s_motorTarget[0] = constrain(flPwm, -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
+  s_motorTarget[1] = constrain(frPwm, -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
+  s_motorTarget[2] = constrain(rlPwm, -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
+  s_motorTarget[3] = constrain(rrPwm, -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
+}
+
 void setMotorTarget(int leftPwm, int rightPwm) {
-  s_motorTargetL = constrain(leftPwm,  -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
-  s_motorTargetR = constrain(rightPwm, -MOTOR_PWM_MAX, MOTOR_PWM_MAX);
+  setMotorTarget4(leftPwm, rightPwm, leftPwm, rightPwm);
 }
 
 void stopMotorsImmediate() {
-  s_motorTargetL  = 0;
-  s_motorTargetR  = 0;
-  s_motorCurrentL = 0;
-  s_motorCurrentR = 0;
-  digitalWrite(PIN_MOTOR_L_IN1, LOW);
-  digitalWrite(PIN_MOTOR_L_IN2, LOW);
-  ledcWrite(LEDC_CH_MOTOR_L, 0);
-  digitalWrite(PIN_MOTOR_R_IN1, LOW);
-  digitalWrite(PIN_MOTOR_R_IN2, LOW);
-  ledcWrite(LEDC_CH_MOTOR_R, 0);
+  for (uint8_t i = 0; i < 4; i++) {
+    s_motorTarget[i]  = 0;
+    s_motorCurrent[i] = 0;
+    digitalWrite(MOTOR_HW[i].in1, LOW);
+    digitalWrite(MOTOR_HW[i].in2, LOW);
+    ledcWrite(MOTOR_HW[i].ledcCh, 0);
+  }
 }
 
 void brakeMotorsImmediate() {
-  s_motorTargetL  = 0;
-  s_motorTargetR  = 0;
-  s_motorCurrentL = 0;
-  s_motorCurrentR = 0;
-  // Active L298N H-bridge short-brake (IN1=HIGH, IN2=HIGH, EN=255)
-  digitalWrite(PIN_MOTOR_L_IN1, HIGH);
-  digitalWrite(PIN_MOTOR_L_IN2, HIGH);
-  ledcWrite(LEDC_CH_MOTOR_L, MOTOR_PWM_MAX);
-  digitalWrite(PIN_MOTOR_R_IN1, HIGH);
-  digitalWrite(PIN_MOTOR_R_IN2, HIGH);
-  ledcWrite(LEDC_CH_MOTOR_R, MOTOR_PWM_MAX);
+  // Active TB6612FNG short-brake on all 4 channels (IN1=HIGH, IN2=HIGH, PWM=255)
+  for (uint8_t i = 0; i < 4; i++) {
+    s_motorTarget[i]  = 0;
+    s_motorCurrent[i] = 0;
+    digitalWrite(MOTOR_HW[i].in1, HIGH);
+    digitalWrite(MOTOR_HW[i].in2, HIGH);
+    ledcWrite(MOTOR_HW[i].ledcCh, MOTOR_PWM_MAX);
+  }
 }
 
-// --- Servos & Sudden Death Grip-Lock API ---
+// --- Servos (PCA9685) & Sudden Death Grip-Lock API ---
 
 void applyArmPose(ArmPose pose) {
   const uint8_t idx = (uint8_t)pose;
@@ -623,7 +846,6 @@ void applyArmPose(ArmPose pose) {
   s_servoTgtDeg[JOINT_ELBOW]    = ARM_POSES[idx][JOINT_ELBOW];
 
   // SAFETY: Never open or over-crush gripper via a pose preset while Grip-Lock is active!
-  // Preserves the contact-clamped angle so the Half-Metal MG996R never stalls.
   if (!grip.gripLockActive) {
     s_servoTgtDeg[JOINT_GRIPPER] = ARM_POSES[idx][JOINT_GRIPPER];
   }
@@ -656,7 +878,7 @@ float getServoTargetDeg(ServoJoint joint) {
 }
 
 void freezeArmInPlace() {
-  // Keeps full PWM holding torque on all 4 servos (NEVER detaches LEDC!)
+  // Keeps full PCA9685 holding PWM on all 4 servos (NEVER disables OE or writes FULL_OFF!)
   for (uint8_t i = 0; i < 4; i++) {
     s_servoTgtDeg[i] = s_servoCurDeg[i];
   }
@@ -687,6 +909,13 @@ void clampGripperAtContact(float extraPreloadDeg) {
   clampArmTargets();
 }
 
+bool isGripperNearClosed() {
+  const float span = GRIPPER_CLOSED_DEG - GRIPPER_OPEN_DEG;
+  if (fabsf(span) < 1.0f) return false;
+  const float progress = (s_servoCurDeg[JOINT_GRIPPER] - GRIPPER_OPEN_DEG) / span;
+  return (progress >= 0.55f);
+}
+
 bool requestGripperOpen(bool overrideComboHeld) {
   if (grip.gripLockActive && !overrideComboHeld) {
     Serial.println(F("[GRIP] Release BLOCKED by Sudden Death Grip-Lock!"));
@@ -706,8 +935,9 @@ void armSuddenDeathLock(bool armed) {
   if (armed) {
     grip.gripLockActive = true;
     grip.loadLostAlarm  = false;
-    if (s_gripDebounced) {
-      clampGripperAtContact(4.0f);
+    // Preserve driver's exact clamped jaw angle if already closed on the 20 g load
+    if (isGripperNearClosed()) {
+      clampGripperAtContact(2.0f);
     } else {
       closeGripper();
     }
@@ -717,8 +947,8 @@ void armSuddenDeathLock(bool armed) {
 void setGripLock(bool locked) {
   grip.gripLockActive = locked;
   if (locked) {
-    if (s_gripDebounced) {
-      clampGripperAtContact(4.0f);
+    if (isGripperNearClosed()) {
+      clampGripperAtContact(2.0f);
     } else {
       closeGripper();
     }
@@ -726,7 +956,28 @@ void setGripLock(bool locked) {
 }
 
 bool isGripSwitchPressed() {
-  return s_gripDebounced;
+  return false; // HAS_GRIP_SWITCH == 0 on Full PinOuts PCB
+}
+
+// --- MPU-6050 IMU Public Helpers ---
+
+void resetImuYaw() {
+  s_imuYawDeg = 0.0f;
+}
+
+void startImuCalibration() {
+  if (!s_imuOnline) {
+    Serial.println(F("[IMU] Cannot calibrate: MPU-6050 is OFFLINE."));
+    return;
+  }
+  s_imuCalActive  = true;
+  s_imuCalibrated = false;
+  s_imuCalCount   = 0;
+  s_imuBiasSum    = 0.0f;
+  s_imuCalStartMs = millis();
+  s_imuYawDeg     = 0.0f;
+  s_imuYawRateDps = 0.0f;
+  Serial.println(F("[IMU] Keep robot STILL for 1.5 s — calibrating MPU-6050 gyro-Z bias..."));
 }
 
 // --- IR Calibration & Status LED API ---
@@ -738,29 +989,12 @@ void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT) {
 }
 
 void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked) {
-  uint32_t periodMs = 500UL;
-  if (mode == MODE_MANUAL) {
-    if (!gripLocked) {
-      digitalWrite(PIN_STATUS_LED, HIGH);
-      s_ledState = true;
-      return;
-    }
-    periodMs = 1000UL;
-  } else if (mode == MODE_IDLE_SAFE) {
-    periodMs = ps4Connected ? 250UL : 600UL;
-  } else if (mode == MODE_LINE_FOLLOWER) {
-    periodMs = 150UL;
-  } else if (mode == MODE_MAZE) {
-    periodMs = 300UL;
-  } else if (mode == MODE_COMBAT_SUMO) {
-    periodMs = 80UL;
-  }
-
-  if (nowMs - s_lastLedToggleMs >= periodMs) {
-    s_lastLedToggleMs = nowMs;
-    s_ledState = !s_ledState;
-    digitalWrite(PIN_STATUS_LED, s_ledState ? HIGH : LOW);
-  }
+  // HAS_STATUS_LED == 0: GPIO 2 is wired to U5 TB6612FNG AIN2 (Rear-Left motor)!
+  // Visual status is shown on the DualShock 4 RGB Lightbar instead.
+  (void)nowMs;
+  (void)mode;
+  (void)ps4Connected;
+  (void)gripLocked;
 }
 
 void cancelBenchTest() {
@@ -771,20 +1005,22 @@ void cancelBenchTest() {
 }
 
 // ============================================================================
-//  9. NON-BLOCKING SERIAL BENCH-TEST HELPER (Active Only in MODE_IDLE_SAFE)
+//  10. NON-BLOCKING SERIAL BENCH-TEST HELPER (Active Only in MODE_IDLE_SAFE)
 // ============================================================================
 
 static void printBenchMenu() {
   Serial.println(F("\n--- Tech Rumble 2 Serial Bench-Test Menu (IDLE_SAFE only) ---"));
   Serial.println(F("  ? or h       : Print this help menu"));
-  Serial.println(F("  s            : Toggle 5 Hz live sensor telemetry stream"));
-  Serial.println(F("  m            : Run safe 4-step motor direction test (L/R Fwd/Rev)"));
-  Serial.println(F("  x            : Emergency STOP motors & cancel bench test"));
+  Serial.println(F("  s            : Toggle 5 Hz live telemetry (US, IR, IMU, PCA, ARM)"));
+  Serial.println(F("  i            : Scan I2C bus (IO18 SDA / IO19 SCL -> 0x40 & 0x68)"));
+  Serial.println(F("  c            : Recalibrate MPU-6050 gyro-Z bias & zero Yaw"));
+  Serial.println(F("  m            : Run 4-wheel TB6612FNG test (FL -> FR -> RL -> RR)"));
+  Serial.println(F("  x            : Emergency STOP motors & freeze arm"));
   Serial.println(F("  1..5         : Arm poses (1=HOME 2=PICKUP 3=CARRY 4=DEPOSIT 5=COMBAT)"));
   Serial.println(F("  g / o        : Close gripper / Open gripper (blocked if Grip-Lock ON)"));
   Serial.println(F("  u            : Toggle Grip-Lock ON/OFF (bench override)"));
   Serial.println(F("  p / z        : Print / Clear saved NVS Maze Learn/Replay paths"));
-  Serial.println(F("  a <j> <deg>  : Move servo joint j (0=Base 1=Shld 2=Elb 3=Grip) to deg"));
+  Serial.println(F("  a <j> <deg>  : Move PCA9685 joint j (0=Base 1=Shld 2=Elb 3=Grip)"));
   Serial.println(F("  t <val>      : Set all 3 IR black/white thresholds (0..4095)"));
   Serial.println(F("-------------------------------------------------------------\n"));
 }
@@ -792,7 +1028,7 @@ static void printBenchMenu() {
 static void printTelemetryLine() {
   SensorSnapshot snap;
   readSensorSnapshot(snap);
-  Serial.print(F("[TEL] US(cm) F:"));
+  Serial.print(F("[TEL] US F:"));
   Serial.print(snap.usFrontValid ? snap.usFrontCm : -1.0f, 1);
   Serial.print(F(" L:"));
   Serial.print(snap.usLeftValid  ? snap.usLeftCm  : -1.0f, 1);
@@ -802,18 +1038,29 @@ static void printTelemetryLine() {
   Serial.print((snap.irMask >> 2) & 1);
   Serial.print((snap.irMask >> 1) & 1);
   Serial.print(snap.irMask & 1);
-  Serial.print(F("): "));
+  Serial.print(F("):"));
   Serial.print(snap.irRawLeft);   Serial.print(',');
   Serial.print(snap.irRawCenter); Serial.print(',');
   Serial.print(snap.irRawRight);
-  Serial.print(F(" | GRIP:"));
-  Serial.print(snap.gripSwitchPressed ? F("HELD") : F("EMPTY"));
-  Serial.print(grip.gripLockActive ? F("(LOCKED)") : F("(OPEN)"));
-  Serial.print(F(" | ARM:"));
+  Serial.print(F(" | IMU:"));
+  if (snap.imuOnline) {
+    Serial.print(snap.imuCalibrated ? F("Y=") : F("CAL Y="));
+    Serial.print(snap.yawDeg, 1);
+    Serial.print(F(" P="));
+    Serial.print(snap.pitchDeg, 1);
+    Serial.print(F(" R="));
+    Serial.print(snap.rollDeg, 1);
+  } else {
+    Serial.print(F("OFF"));
+  }
+  Serial.print(F(" | PCA:"));
+  Serial.print(snap.pcaOnline ? F("OK") : F("OFF"));
+  Serial.print(F(" ARM:"));
   Serial.print((int)s_servoCurDeg[0]); Serial.print(',');
   Serial.print((int)s_servoCurDeg[1]); Serial.print(',');
   Serial.print((int)s_servoCurDeg[2]); Serial.print(',');
   Serial.print((int)s_servoCurDeg[3]);
+  Serial.print(grip.gripLockActive ? F("[LOCK]") : F("[OPEN]"));
   Serial.print(F(" | PS4:"));
   Serial.println(robot.ps4Connected ? F("OK") : F("WAIT"));
 }
@@ -840,19 +1087,31 @@ static void executeBenchLine(const char* line, uint32_t nowMs, RobotMode current
     return;
   }
 
-  // Block actuator bench commands outside MODE_IDLE_SAFE
+  // Block actuator / I2C bench commands outside MODE_IDLE_SAFE
   if (currentMode != MODE_IDLE_SAFE) {
     Serial.println(F("[BENCH] Ignored: switch to MODE_IDLE_SAFE first."));
     return;
   }
 
   switch (line[0]) {
+    case 'i':
+    case 'I':
+      scanI2cBus();
+      break;
+    case 'c':
+    case 'C':
+      if (!s_imuOnline) {
+        initMpu6050(nowMs);
+      } else {
+        startImuCalibration();
+      }
+      break;
     case 'm':
     case 'M':
       s_motorTestStep = 1;
       s_motorTestMs   = nowMs;
-      Serial.println(F("[BENCH] Left motors (FL+RL) FORWARD (PWM +120)..."));
-      setMotorTarget(120, 0);
+      Serial.println(F("[BENCH] U4 M1 Front-Left  (FL) FORWARD (+120)..."));
+      setMotorTarget4(120, 0, 0, 0);
       break;
     case '1': applyArmPose(POSE_HOME_STOW);    Serial.println(F("[BENCH] Pose -> HOME_STOW"));    break;
     case '2': applyArmPose(POSE_PICKUP_READY); Serial.println(F("[BENCH] Pose -> PICKUP_READY")); break;
@@ -888,7 +1147,7 @@ static void executeBenchLine(const char* line, uint32_t nowMs, RobotMode current
       float deg = 90.0f;
       if (sscanf(line + 1, "%d %f", &j, &deg) == 2 && j >= 0 && j < 4) {
         setServoTargetDeg((ServoJoint)j, deg);
-        Serial.print(F("[BENCH] Servo ")); Serial.print(j);
+        Serial.print(F("[BENCH] PCA9685 Servo ")); Serial.print(j);
         Serial.print(F(" target -> ")); Serial.println(s_servoTgtDeg[j], 1);
       } else {
         Serial.println(F("[BENCH] Usage: a <joint 0..3> <deg>"));
