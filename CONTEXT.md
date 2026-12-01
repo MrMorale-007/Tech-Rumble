@@ -4,6 +4,7 @@
 - **GitHub Repository:** `https://github.com/MrMorale-007/Tech-Rumble` (default branch: `main`)
 - **MCU Board:** **38-pin ESP32 DevKit V1** (pinout avoids flash pins `GPIO 6–11`, `GPIO 0`, `GPIO 12`, and `GPIO 15`, so it is also 30-pin compatible)
 - **Arduino Core:** **ESP32 Arduino Core `2.0.17` (`2.x`)**
+  - **Boards Manager URL:** `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
   - **CRITICAL API RULE:** Use Core `2.x` LEDC functions (`ledcSetup()`, `ledcAttachPin()`, `ledcWrite()`). Do **NOT** use Core `3.x` `ledcAttach()`.
 - **Wireless Controller:** Sony PS4 DualShock 4 via **`PS4Controller` (`aed3`)** library — **NOT PS5**.
 - **Firmware Structure:** Strictly flat Arduino sketch inside `TechRumbleRobot/` using **`.ino` tabs only**:

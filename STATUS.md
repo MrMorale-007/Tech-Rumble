@@ -1,6 +1,6 @@
 # Tech Rumble 2 — Project Status Tracker
 
-**Last Updated:** 2026-11-29  
+**Last Updated:** 2026-12-01  
 **Current Phase:** Phase 1 — 100% FIRMWARE COMPLETE (v1.1 Encoder-Free, 38-Pin ESP32, 3 Independent Ultrasonic TRIGs)  
 **Git Branch:** `main` (tracking `origin/main` → `https://github.com/MrMorale-007/Tech-Rumble`)
 
@@ -23,6 +23,7 @@
 - [x] **[line_follower.ino](file:///home/goodkid/Desktop/Tech%20Rumble/TechRumbleRobot/line_follower.ino):** Encoder-free 3-IR weighted PID, timed `5 cm` gap bridge (`380 ms`), `90°`/`45°` corner recovery, timed start-bar ignore (`900 ms`) & Knockout CMZ pull-in (`550 ms`), Ring-Out timeout (`1800 ms`).
 - [x] **[maze.ino](file:///home/goodkid/Desktop/Tech%20Rumble/TechRumbleRobot/maze.ino):** Encoder-free 3-ultrasonic wall-centering P-control, timed calibrated `90°` (`460 ms`) / `180°` (`900 ms`) turns, mirrored Lane A/B wall-following, dead-end path simplification, ESP32 NVS Learn/Replay, and front-ultrasonic anti-stuck watchdog.
 - [x] **[sumo.ino](file:///home/goodkid/Desktop/Tech%20Rumble/TechRumbleRobot/sumo.ino):** 5-second non-blocking countdown, arm stow/tuck, highest-priority 3-IR dohyo ring-edge escape, 3-ultrasonic Search/Align/Full Ram.
+- [x] **Arduino IDE ESP32 Setup & Board Manager URL (2026-12-01):** Added official Espressif Boards Manager URL (`https://espressif.github.io/arduino-esp32/package_esp32_index.json`) and full Core `2.0.17` + `PS4Controller` (`aed3`) setup instructions to [README.md](file:///home/goodkid/Desktop/Tech%20Rumble/README.md) and [CONTEXT.md](file:///home/goodkid/Desktop/Tech%20Rumble/CONTEXT.md).
 - [x] **Verification Results (v1.1 Encoder-Free):** Confirmed 6 flat `.ino` tabs only (0 `.h`/`.cpp`), 0 encoder remnants, 0 `delay()`/`pulseIn()`/`ledcAttach()`, 0 raw GPIO/LEDC/ISR calls outside `hardware.ino`, 0 `PS4.` calls in autonomous tabs; 6-tab `g++ -std=gnu++17 -Wall -Wextra -Werror` compile + Line Follower timed gap bridge, Maze 12/12 path-simplifier & timed turn, and Sumo countdown/ram/edge-preemption runtime tests **ALL PASSED**.
 
 ---
