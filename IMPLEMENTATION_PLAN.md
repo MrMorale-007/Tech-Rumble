@@ -7,7 +7,7 @@
 ## Step 1 — Flat Sketch Core & Isolated Hardware Layer (`TechRumbleRobot.ino`, `hardware.ino`)
 - Boot into `MODE_IDLE_SAFE` (prevents Rule 5 false starts); `PS4Controller` (`aed3`) DualShock 4 Bluetooth connection & disconnect fail-safe (immediately stops motors while holding servo/gripper torque).
 - Rule 4 compliant mode switcher (`Share` emergency abort, `Options + D-Pad` hold-to-confirm mode switches, `L3`/`R3` mirrored `LANE_A`/`LANE_B` & `STAGE_GROUP`/`STAGE_KNOCKOUT` toggles; PS4 drive inputs locked out in autonomous modes).
-- All GPIO, Core `2.0.17` LEDC timers (HS Timer 0: 1 kHz 8-bit motors; HS Timers 1–2: 50 Hz 16-bit servos), `<= 50 cm` hard arm height limits, 5 named poses, Grip-Lock microswitch protection, **3 independent HC-SR04 ultrasonic TRIG/ECHO `IRAM_ATTR` channels (`5/35`, `18/32`, `19/33`)**, ADC1 TCRT5000 IR array (`36, 39, 34`), Status LED (`2`), and non-blocking Serial bench-test menu isolated inside `hardware.ino`.
+- All GPIO, Core `2.0.17` LEDC timers (HS Timer 0: 1 kHz 8-bit motors; HS Timers 1–2: 50 Hz 16-bit servos), `<= 50 cm` hard arm height limits, 5 named poses, Grip-Lock microswitch protection, **3 independent HC-SR04 ultrasonic TRIG/ECHO `IRAM_ATTR` channels (`UC1: 32/33`, `UC2: 23/36`, `UC3: 21/22` per `PinOuts 2.jpg`)**, ADC1 TCRT5000 IR array (`IR1: 39`, `IR2: 34`, `IR3: 35` per `PinOuts.jpg`), Status LED (`2`), and non-blocking Serial bench-test menu isolated inside `hardware.ino`.
 
 ## Step 2 — Manual PS4 Drive & 4-DOF Robotic Arm Control (`manual.ino`)
 - Arcade drive (`LStickY` throttle + `RStickX` steering) with deadzone, expo blending, 3 speed gears (`L2` Precision for Loading Zone/Ramps ribs, Normal, `R2` Boost for serrated ramp), and `L3` active short-brake.

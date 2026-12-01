@@ -10,13 +10,14 @@
  *     LED patterns, and Serial bench-test helpers live strictly here.
  *   - Zero GPIO/PWM/ISR code is permitted in any other .ino tab.
  *
- *  PINOUT LOCKED TO CONTEXT.MD (38-Pin ESP32 DevKit V1 — 30-Pin Compatible):
+ *  PINOUT LOCKED TO CONTEXT.MD + PinOuts.jpg / PinOuts 2.jpg (38-Pin ESP32 DevKit V1):
  *   - GPIO 1/3 (UART0) untouched for USB Serial debugging/uploading.
  *   - GPIO 0 (BOOT), GPIO 12 (MTDI), GPIO 6–11 (SPI Flash), and GPIO 15 untouched.
- *   - ADC1 ONLY (GPIO 36/39/34) for IR sensors (Bluetooth blocks ADC2!).
- *   - Zero boot-glitch pins on all 4 MG996R servos (GPIO 16/17/21/22).
- *   - 3 FULLY INDEPENDENT HC-SR04 TRIG pins (5, 18, 19) for zero crosstalk!
- *   - MANDATORY 1k/2k voltage dividers on all 3 HC-SR04 ECHO pins (5V -> 3.33V).
+ *   - ADC1 ONLY (GPIO 39/34/35 = IR1/IR2/IR3) for IR sensors (Bluetooth blocks ADC2!).
+ *   - Zero boot-glitch pins on all 4 MG996R servos (GPIO 16/17/18/19 — pending full schematic).
+ *   - 3 FULLY INDEPENDENT HC-SR04 TRIG/ECHO channels from PinOuts 2.jpg:
+ *       UC1 (Front): TRIG 32 / ECHO 33 | UC2 (Left): TRIG 23 / ECHO 36 | UC3 (Right): TRIG 21 / ECHO 22
+ *   - 1k / (1k+1k = 2k) voltage dividers on all 3 HC-SR04 ECHO pins (5V -> 3.33V).
  *   - No wheel encoders fitted.
  * ============================================================================
  */
@@ -26,33 +27,34 @@
 // ============================================================================
 
 // Drive Motors: 4x JGA25-370 via 2x L298N (Front/Rear split: #1=Front FL+FR, #2=Rear RL+RR;
-// Left GPIOs 25/26/27 fan out to both drivers' ENA/IN1/IN2; Right 13/14/23 to both ENB/IN3/IN4)
+// Left GPIOs 25/26/27 fan out to both drivers' ENA/IN1/IN2; Right 13/14/5 to both ENB/IN3/IN4)
+// NOTE: Motor/Servo/Grip pins below are conflict-free defaults pending full motor/servo schematic.
 #define PIN_MOTOR_L_EN      25   // LEDC HS Timer 0, Ch 0 (1 kHz, 8-bit)
 #define PIN_MOTOR_L_IN1     26
 #define PIN_MOTOR_L_IN2     27
 
 #define PIN_MOTOR_R_EN      13   // LEDC HS Timer 0, Ch 1 (1 kHz, 8-bit)
 #define PIN_MOTOR_R_IN1     14
-#define PIN_MOTOR_R_IN2     23
+#define PIN_MOTOR_R_IN2      5   // Relocated from 23 (now UC2 TRIG); harmless while EN=13 is LOW
 
 // Robotic Arm Servos: 4x MG996R (External 5V Buck Converter ONLY + Common GND!)
 #define PIN_SERVO_BASE      16   // LEDC HS Timer 1, Ch 2 (50 Hz, 16-bit) — Full Metal
 #define PIN_SERVO_SHOULDER  17   // LEDC HS Timer 1, Ch 3 (50 Hz, 16-bit) — Full Metal
-#define PIN_SERVO_ELBOW     21   // LEDC HS Timer 2, Ch 4 (50 Hz, 16-bit) — Full Metal
-#define PIN_SERVO_GRIPPER   22   // LEDC HS Timer 2, Ch 5 (50 Hz, 16-bit) — Half Metal
+#define PIN_SERVO_ELBOW     18   // LEDC HS Timer 2, Ch 4 (50 Hz, 16-bit) — Relocated from 21 (UC3 TRIG)
+#define PIN_SERVO_GRIPPER   19   // LEDC HS Timer 2, Ch 5 (50 Hz, 16-bit) — Relocated from 22 (UC3 ECHO)
 
-// Line Sensors: 3x TCRT5000 (Input-only ADC1 pins — Bluetooth-safe!)
-#define PIN_IR_LEFT         36   // VP (ADC1_CH0)
-#define PIN_IR_CENTER       39   // VN (ADC1_CH3)
-#define PIN_IR_RIGHT        34   //    (ADC1_CH6)
+// Line Sensors: 3x TCRT5000 (from PinOuts.jpg — U6/U7/U8, 3V3 powered, ADC1 Bluetooth-safe!)
+#define PIN_IR_LEFT         39   // U6 IR1 (VN / ADC1_CH3)
+#define PIN_IR_CENTER       34   // U7 IR2 (ADC1_CH6)
+#define PIN_IR_RIGHT        35   // U8 IR3 (ADC1_CH7)
 
-// Ultrasonics: 3x HC-SR04 (Dedicated TRIG per sensor + 1k/2k dividers on ECHO!)
-#define PIN_US_FRONT_TRIG    5   // Dedicated Front trigger
-#define PIN_US_FRONT_ECHO   35   // Input-only, ISR CHANGE (1k/2k divider!)
-#define PIN_US_LEFT_TRIG    18   // Dedicated Left trigger (zero crosstalk!)
-#define PIN_US_LEFT_ECHO    32   // ISR CHANGE (1k/2k divider!)
-#define PIN_US_RIGHT_TRIG   19   // Dedicated Right trigger (zero crosstalk!)
-#define PIN_US_RIGHT_ECHO   33   // ISR CHANGE (1k/2k divider!)
+// Ultrasonics: 3x HC-SR04 (from PinOuts 2.jpg — U9/U10/U11, +5V, 1k/(1k+1k) ECHO dividers!)
+#define PIN_US_FRONT_TRIG   32   // U9  UC1 TRIG (sequential phase 0)
+#define PIN_US_FRONT_ECHO   33   // U9  UC1 ECHO (1k/2k divider -> 3.33V, ISR CHANGE)
+#define PIN_US_LEFT_TRIG    23   // U10 UC2 TRIG (sequential phase 1 — zero crosstalk!)
+#define PIN_US_LEFT_ECHO    36   // U10 UC2 ECHO (VP input-only, 1k/2k divider -> 3.33V, ISR CHANGE)
+#define PIN_US_RIGHT_TRIG   21   // U11 UC3 TRIG (sequential phase 2 — zero crosstalk!)
+#define PIN_US_RIGHT_ECHO   22   // U11 UC3 ECHO (1k/2k divider -> 3.33V, ISR CHANGE)
 
 // Grip Load Microswitch (INPUT_PULLUP, Active LOW when 20 g load is held)
 #define PIN_GRIP_SWITCH      4
