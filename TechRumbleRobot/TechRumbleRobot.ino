@@ -39,10 +39,11 @@
 //  CONFIGURATION CONSTANTS
 // ============================================================================
 
-// Replace with the unicast Bluetooth MAC address your PS5 DualSense is paired to
-// (pair DualSense to your phone/PC first, copy that host Bluetooth MAC here in
-// lowercase hex pairs, then turn off phone/PC Bluetooth and press the PS button).
-static const char* PS5_MAC_ADDRESS = "01:02:03:04:05:06";
+// PS5 DualSense controller Bluetooth MAC address (rodneybakiskan/ps5-esp32 uses
+// ps5_l2cap_connect() to connect directly to the DualSense's own MAC address).
+// To connect: disconnect PC/phone Bluetooth, power ESP32, hold PS + Create until
+// the DualSense lightbar double-blinks blue -> ESP32 auto-connects within 5 s.
+static const char* PS5_MAC_ADDRESS = "90:b6:85:ed:eb:5c";
 
 // Set to 1 to stop motors even during autonomous modes if PS5 disconnects
 // (useful for tethered bench testing). Keep 0 for competition so brief RF
