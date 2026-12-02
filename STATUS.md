@@ -1,8 +1,8 @@
 # Tech Rumble 2 — Project Status Tracker
 
 **Last Updated:** 2026-12-02  
-**Current Phase:** Phase 1 — 100% FIRMWARE COMPLETE (v2.1 Full PCB + PS5 DualSense: 2× TB6612FNG, PCA9685, MPU-6050, 3× HC-SR04, 3× TCRT5000)  
-**Git Branch:** `main` (tracking `origin/main` → `https://github.com/MrMorale-007/Tech-Rumble`)
+**Current Phase:** Step-by-Step Build From Zero — Step 1 Complete (`faisaolllll/` PS5 DualSense Car Movement; full `TechRumbleRobot/` preserved)  
+**Git Branch:** `car_controller_movement` → synced to `main` (`https://github.com/MrMorale-007/Tech-Rumble`)
 
 ---
 
@@ -32,9 +32,20 @@
 - [x] **Arduino IDE Auto-Prototyper Fix (2026-12-01):** Replaced local-struct/enum function parameters in [hardware.ino](file:///home/goodkid/Desktop/Tech%20Rumble/TechRumbleRobot/hardware.ino) (`applyTb6612ChannelRaw`, `handleUsEchoIsr`, `processUsChannel`) and [maze.ino](file:///home/goodkid/Desktop/Tech%20Rumble/TechRumbleRobot/maze.ino) (`startMazeSettle`) with primitive `uint8_t` indices so Arduino IDE's `ctags` prototype hoisting compiles cleanly with zero `'MotorHwPinMap' does not name a type` errors.
 - [x] **Verification Results (v2.1 Full PCB + PS5):** Confirmed 6 flat `.ino` tabs only (0 `.h`/`.cpp`), all 23 PCB GPIOs unique & matched to `Full PinOut Scheme.png`, 0 `PS4` remnants, 0 `delay()`/`pulseIn()`/`ledcAttach()`, 0 GPIO/I2C/LEDC/ISR calls outside `hardware.ino`, 0 `ps5.` calls in autonomous tabs; strict `g++ -std=gnu++17 -Wall -Wextra -Werror` 6-tab hoisted-prototype compile + automated TB6612FNG, PCA9685, MPU-6050, Line Follower, Maze (gyro + fallback + 12/12 path simplifier), and Sumo runtime unit tests **ALL PASSED**.
 
+### Step-by-Step Rebuild From Zero (`faisaolllll/`)
+- [x] **Step 1 — Standalone PS5 DualSense Car Movement (2026-12-02):** Created clean from-zero sketch in [faisaolllll.ino](file:///home/goodkid/Desktop/Tech%20Rumble/faisaolllll/faisaolllll.ino) and [hardware.ino](file:///home/goodkid/Desktop/Tech%20Rumble/faisaolllll/hardware.ino) while keeping `TechRumbleRobot/` untouched:
+  - **Strict Hardware Isolation:** All 2× TB6612FNG GPIOs (`FL: 25/27/26`, `FR: 13/14/12`, `RL: 15/4/2`, `RR: 5/16/17`) and ESP32 Core `2.0.17` `20 kHz` 8-bit LEDC PWM calls isolated strictly inside `faisaolllll/hardware.ino` (0 `.h`/`.cpp` files, 0 `delay()` calls).
+  - **PS5 DualSense Arcade 2-Stick Control (`90:b6:85:ed:eb:5c`):** `LStickY` throttle + `RStickX` steering with deadzone & expo curve, 3 speed gears (`L2` Slow `110`, Normal `185`, `R2` Boost `255`), `L3` active H-bridge short-brake, `Create/Share` Safe Pause toggle (Green vs Blue DualSense lightbar + rumble), and instant disconnect fail-safe motor stop.
+  - **Serial Bench Helper (`115200` baud):** `?` help, `m` 4-wheel sequential forward test (`FL → FR → RL → RR`), `s` 5 Hz live stick/PWM telemetry, `x` emergency stop.
+  - **Verification:** Passed strict `g++ -std=gnu++17 -Wall -Wextra -Werror` Arduino auto-prototyper compile + runtime tests (forward, spot turn, `L3` short-brake, `Share` pause, disconnect fail-safe, and `'m'` wheel test).
+
 ---
 
-## Next Phase — PCB Review Checks & Hardware Bench Bring-Up
+## Next Step — Hardware Bench Test (`faisaolllll/`) & Step 2
+- [ ] Open `faisaolllll/faisaolllll.ino` in Arduino IDE (**Board:** `DOIT ESP32 DEVKIT V1`, **Core:** `2.0.17`) and upload to the ESP32.
+- [ ] Run Serial Monitor (`115200` baud) → send `m` before connecting PS5 to verify `FL → FR → RL → RR` each spin **forward** (flip `MOTOR_*_INVERT` in `faisaolllll/hardware.ino` if any wheel spins backward).
+- [ ] Pair PS5 DualSense (`PS + Create` until double-blinking blue) → verify Green lightbar + Arcade 2-Stick driving (`LStickY`, `RStickX`, `L2` slow, `R2` boost, `L3` brake, `Create` pause).
+- [ ] Proceed to **Step 2** from zero once car driving is verified (e.g., adding PCA9685 4-DOF Robotic Arm & Gripper control, or next subsystem).
 - [ ] **PCB Sanity Checks (before fabrication / soldering):**
   - Confirm `L1` ("Schottky Diode") uses a real Schottky diode footprint (`1N5819`/`SS34`, stripe toward `+5VIN`), not an inductor.
   - Tie `P1 Pin 2` and `P2 Pin 2` directly to the main `GND` copper pour (not only through `U4/U5` Pin 3).
