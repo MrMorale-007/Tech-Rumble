@@ -988,12 +988,12 @@ void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT) {
   s_irThresh[2] = rightT;
 }
 
-void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked) {
+void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps5Connected, bool gripLocked) {
   // HAS_STATUS_LED == 0: GPIO 2 is wired to U5 TB6612FNG AIN2 (Rear-Left motor)!
-  // Visual status is shown on the DualShock 4 RGB Lightbar instead.
+  // Visual status is shown on the PS5 DualSense RGB Lightbar / Serial console instead.
   (void)nowMs;
   (void)mode;
-  (void)ps4Connected;
+  (void)ps5Connected;
   (void)gripLocked;
 }
 
@@ -1061,8 +1061,8 @@ static void printTelemetryLine() {
   Serial.print((int)s_servoCurDeg[2]); Serial.print(',');
   Serial.print((int)s_servoCurDeg[3]);
   Serial.print(grip.gripLockActive ? F("[LOCK]") : F("[OPEN]"));
-  Serial.print(F(" | PS4:"));
-  Serial.println(robot.ps4Connected ? F("OK") : F("WAIT"));
+  Serial.print(F(" | PS5:"));
+  Serial.println(robot.ps5Connected ? F("OK") : F("WAIT"));
 }
 
 static void executeBenchLine(const char* line, uint32_t nowMs, RobotMode currentMode) {

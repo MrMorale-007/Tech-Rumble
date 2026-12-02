@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  Tech Rumble 2 — Manual PS4 DualShock 4 Drive & 4-DOF Arm Control
+ *  Tech Rumble 2 — Manual PS5 DualSense Drive & 4-DOF Arm Control
  *  File: TechRumbleRobot/manual.ino
  *
  *  STRICT HARDWARE ISOLATION:
@@ -9,7 +9,7 @@
  *     snapshots (sensors, grip, robot).
  *   - 100% non-blocking millis() execution (called at 50 Hz from loop()).
  *
- *  DUALSHOCK 4 CONTROL MAP (MODE_MANUAL):
+ *  PS5 DUALSENSE CONTROL MAP (MODE_MANUAL):
  *   Drive (Arcade Mix):
  *    - Left Stick Y         : Throttle (forward / reverse, deadzone + expo)
  *    - Right Stick X        : Steering (left / right, deadzone + expo)
@@ -126,7 +126,7 @@ static void jogArmJointSafe(ServoJoint joint, float deltaDeg) {
 
 static void updateManualDrive() {
   // Active H-bridge brake while L3 is held (useful on elevated Ramps / slopes)
-  if (PS4.L3()) {
+  if (ps5.L3()) {
     brakeMotorsImmediate();
     return;
   }
@@ -134,18 +134,18 @@ static void updateManualDrive() {
   // Select speed gear via analog triggers (Precision L2 takes safety priority over Boost R2)
   int maxPwm   = MANUAL_PWM_NORMAL;
   int slewStep = MANUAL_SLEW_NORMAL;
-  if (PS4.L2Value() >= MANUAL_TRIGGER_THRESHOLD) {
+  if (ps5.L2Value() >= MANUAL_TRIGGER_THRESHOLD) {
     maxPwm   = MANUAL_PWM_PRECISION;
     slewStep = MANUAL_SLEW_PRECISION;
-  } else if (PS4.R2Value() >= MANUAL_TRIGGER_THRESHOLD) {
+  } else if (ps5.R2Value() >= MANUAL_TRIGGER_THRESHOLD) {
     maxPwm   = MANUAL_PWM_BOOST;
     slewStep = MANUAL_SLEW_BOOST;
   }
   setMotorSlewStep(slewStep);
 
   // Arcade drive mix: Left Stick Y = throttle, Right Stick X = steering
-  const float throttle = applyStickDeadzoneExpo(PS4.LStickY(), MANUAL_STICK_DEADZONE);
-  const float steer    = applyStickDeadzoneExpo(PS4.RStickX(), MANUAL_STICK_DEADZONE) * MANUAL_STEER_GAIN;
+  const float throttle = applyStickDeadzoneExpo(ps5.LStickY(), MANUAL_STICK_DEADZONE);
+  const float steer    = applyStickDeadzoneExpo(ps5.RStickX(), MANUAL_STICK_DEADZONE) * MANUAL_STEER_GAIN;
 
   float leftNorm  = throttle + steer;
   float rightNorm = throttle - steer;
@@ -163,16 +163,16 @@ static void updateManualDrive() {
 }
 
 static void updateManualArmAndGripper(uint32_t nowMs) {
-  const bool precisionHeld = (PS4.L2Value() >= MANUAL_TRIGGER_THRESHOLD);
+  const bool precisionHeld = (ps5.L2Value() >= MANUAL_TRIGGER_THRESHOLD);
   const float speedScale   = precisionHeld ? 0.50f : 1.0f;
 
   // --- 1. Arm Preset Face Buttons (rising-edge triggered) ---
-  const bool crossNow    = PS4.Cross();
-  const bool squareNow   = PS4.Square();
-  const bool triangleNow = PS4.Triangle();
-  const bool circleNow   = PS4.Circle();
-  const bool l1Now       = PS4.L1();
-  const bool r1Now       = PS4.R1();
+  const bool crossNow    = ps5.Cross();
+  const bool squareNow   = ps5.Square();
+  const bool triangleNow = ps5.Triangle();
+  const bool circleNow   = ps5.Circle();
+  const bool l1Now       = ps5.L1();
+  const bool r1Now       = ps5.R1();
 
   if (crossNow && !s_prevCross) {
     applyArmPose(POSE_HOME_STOW);
@@ -186,7 +186,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
     if (sensors.gripSwitchPressed || isGripperNearClosed()) {
       // Automatically arm Sudden Death Grip-Lock when lifting a closed grip into Carry pose!
       armSuddenDeathLock(true);
-      triggerPs4RumblePulse(0, 140, 180, nowMs);
+      triggerPs5RumblePulse(0, 140, 180, nowMs);
       Serial.println(F("[MANUAL] Arm Preset -> CARRY_SAFE (Sudden Death Grip-Lock ARMED!)"));
     } else {
       Serial.println(F("[MANUAL] Arm Preset -> CARRY_SAFE"));
@@ -200,7 +200,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
   }
 
   // --- 2. Explicit Sudden Death Grip-Lock Toggle (Hold Touchpad 300 ms) ---
-  if (PS4.Touchpad()) {
+  if (ps5.Touchpad()) {
     if (s_manLockHoldStartMs == 0) {
       s_manLockHoldStartMs = nowMs;
     } else if (!s_manLockToggleLatched && (nowMs - s_manLockHoldStartMs >= MANUAL_LOCK_TOGGLE_MS)) {
@@ -210,7 +210,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
       if (!nextArmed) {
         setGripLock(false);
       }
-      triggerPs4RumblePulse(nextArmed ? 0 : 100, nextArmed ? 160 : 0, 180, nowMs);
+      triggerPs5RumblePulse(nextArmed ? 0 : 100, nextArmed ? 160 : 0, 180, nowMs);
       Serial.print(F("[MANUAL] Sudden Death Grip-Lock -> "));
       Serial.println(grip.gripLockActive ? F("LOCKED") : F("UNLOCKED"));
     }
@@ -224,28 +224,28 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
     s_manLastArmJogMs = nowMs;
 
     // Ignore D-Pad while OPTIONS is held so mode switching never moves the arm!
-    if (!PS4.Options()) {
+    if (!ps5.Options()) {
       // Base Waist: D-Pad Left / Right
-      if (PS4.Left()) {
+      if (ps5.Left()) {
         jogArmJointSafe(JOINT_BASE, -MANUAL_BASE_DEG_PER_TICK * speedScale);
-      } else if (PS4.Right()) {
+      } else if (ps5.Right()) {
         jogArmJointSafe(JOINT_BASE, +MANUAL_BASE_DEG_PER_TICK * speedScale);
       }
 
       // Shoulder: D-Pad Up / Down (50 cm max height enforced inside hardware.ino)
-      if (PS4.Up()) {
+      if (ps5.Up()) {
         jogArmJointSafe(JOINT_SHOULDER, +MANUAL_SHLD_DEG_PER_TICK * speedScale);
-      } else if (PS4.Down()) {
+      } else if (ps5.Down()) {
         jogArmJointSafe(JOINT_SHOULDER, -MANUAL_SHLD_DEG_PER_TICK * speedScale);
       }
     }
 
     // Elbow: Right Stick Y with vertical-dominance guard so steering on RStickX
     // does not accidentally wobble the arm while driving on the elevated Ramps!
-    const int rxAbs = abs((int)PS4.RStickX());
-    const int ryAbs = abs((int)PS4.RStickY());
+    const int rxAbs = abs((int)ps5.RStickX());
+    const int ryAbs = abs((int)ps5.RStickY());
     if (ryAbs > MANUAL_ELBOW_DEADZONE && (float)ryAbs > (float)rxAbs * MANUAL_ELBOW_AXIS_RATIO) {
-      const float elbowCmd = applyStickDeadzoneExpo(PS4.RStickY(), MANUAL_ELBOW_DEADZONE);
+      const float elbowCmd = applyStickDeadzoneExpo(ps5.RStickY(), MANUAL_ELBOW_DEADZONE);
       jogArmJointSafe(JOINT_ELBOW, elbowCmd * MANUAL_ELBOW_DEG_PER_TICK * speedScale);
     }
 
@@ -256,7 +256,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
         if (!s_manGripContactLatched) {
           s_manGripContactLatched = true;
           clampGripperAtContact(MANUAL_GRIP_PRELOAD_DEG);
-          triggerPs4RumblePulse(140, 80, 160, nowMs);
+          triggerPs5RumblePulse(140, 80, 160, nowMs);
           Serial.println(F("[MANUAL] Grip switch CONTACT — clamped firmly & stopped closing."));
         }
       } else {
@@ -276,7 +276,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
       s_manReleaseLatched     = true;
       s_manGripContactLatched = false;
       requestGripperOpen(true); // Deliberate combo overrides Sudden Death Grip-Lock
-      triggerPs4RumblePulse(120, 0, 200, nowMs);
+      triggerPs5RumblePulse(120, 0, 200, nowMs);
       Serial.println(F("[MANUAL] Guarded combo confirmed — Gripper OPENED for Deposit!"));
     }
   } else {
@@ -291,7 +291,7 @@ static void updateManualArmAndGripper(uint32_t nowMs) {
       } else {
         // Blocked by Sudden Death Grip-Lock: warn driver with short sharp rumble
         requestGripperOpen(false);
-        triggerPs4RumblePulse(200, 0, 100, nowMs);
+        triggerPs5RumblePulse(200, 0, 100, nowMs);
       }
     }
   }
@@ -317,12 +317,12 @@ void initManualMode(uint32_t nowMs) {
   s_manGripContactLatched = sensors.gripSwitchPressed;
 
   // Latch currently held buttons so entering MODE_MANUAL never misfires a preset
-  if (PS4.isConnected()) {
-    s_prevCross    = PS4.Cross();
-    s_prevSquare   = PS4.Square();
-    s_prevTriangle = PS4.Triangle();
-    s_prevCircle   = PS4.Circle();
-    s_prevL1       = PS4.L1();
+  if (ps5.isConnected()) {
+    s_prevCross    = ps5.Cross();
+    s_prevSquare   = ps5.Square();
+    s_prevTriangle = ps5.Triangle();
+    s_prevCircle   = ps5.Circle();
+    s_prevL1       = ps5.L1();
   } else {
     s_prevCross = s_prevSquare = s_prevTriangle = s_prevCircle = s_prevL1 = false;
   }
@@ -330,8 +330,8 @@ void initManualMode(uint32_t nowMs) {
 
 void runManual(uint32_t nowMs) {
   // Defense-in-depth fail-safe: immediately stop all motors and hold servos
-  // if DualShock 4 Bluetooth link drops!
-  if (!PS4.isConnected()) {
+  // if PS5 DualSense Bluetooth link drops!
+  if (!ps5.isConnected()) {
     stopMotorsImmediate();
     freezeArmInPlace();
     return;

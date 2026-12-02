@@ -8,7 +8,7 @@
  *   - Board:      ESP32 DevKit V1 (38-pin ESP32-WROOM-32-D-U)
  *   - Core:       ESP32 Arduino Core 2.0.17 (2.x LEDC API)
  *                 URL: https://espressif.github.io/arduino-esp32/package_esp32_index.json
- *   - Controller: Sony PS4 DualShock 4 via PS4Controller (aed3) — NOT PS5
+ *   - Controller: Sony PS5 DualSense via ps5-esp32 (rodneybakiskan, ps5Controller.h)
  *   - Motors:     2x TB6612FNG (U4 Front FL/FR, U5 Rear RL/RR — 4 independent PWM ch)
  *   - Servos:     4x MG996R via PCA9685 (J1, I2C 0x40 on SDA=18, SCL=19)
  *   - Sensors:    MPU-6050 6-axis IMU (J2, I2C 0x68 on SDA=18, SCL=19),
@@ -22,9 +22,9 @@
  *  COMPETITION SAFETY INVARIANTS (see RULES_CHECKLIST.md):
  *   1. Boot into MODE_IDLE_SAFE (motors stopped, arm stowed) — prevents
  *      false starts before the referee's start signal (Rule 5).
- *   2. Never process PS4 drive inputs during autonomous MODE_LINE_FOLLOWER
+ *   2. Never process PS5 drive inputs during autonomous MODE_LINE_FOLLOWER
  *      or autonomous MODE_MAZE (sending drive commands loses the match, Rule 4).
- *   3. Never drop servo/gripper holding torque on PS4 disconnect or mode
+ *   3. Never drop servo/gripper holding torque on PS5 disconnect or mode
  *      switch — Sudden Death starts upon leaving Loading Zone (Rule 3.2).
  *   4. Hard-clamp arm servo angles in hardware.ino to stay <= 50 cm height
  *      at all times (Rule 2).
@@ -32,18 +32,19 @@
  */
 
 #include <Wire.h>
-#include <PS4Controller.h>
+#include <ps5Controller.h>
 #include <Preferences.h>
 
 // ============================================================================
 //  CONFIGURATION CONSTANTS
 // ============================================================================
 
-// Replace with the Bluetooth MAC address flashed onto your DualShock 4
-// (using SixaxisPairTool or equivalent). Must be lowercase hex pairs.
-static const char* PS4_MAC_ADDRESS = "01:02:03:04:05:06";
+// Replace with the unicast Bluetooth MAC address your PS5 DualSense is paired to
+// (pair DualSense to your phone/PC first, copy that host Bluetooth MAC here in
+// lowercase hex pairs, then turn off phone/PC Bluetooth and press the PS button).
+static const char* PS5_MAC_ADDRESS = "01:02:03:04:05:06";
 
-// Set to 1 to stop motors even during autonomous modes if PS4 disconnects
+// Set to 1 to stop motors even during autonomous modes if PS5 disconnects
 // (useful for tethered bench testing). Keep 0 for competition so brief RF
 // dropouts across the 10 m Knockout gauntlet do not abort autonomous runs.
 #define FAILSAFE_STOP_AUTONOMOUS_ON_DISCONNECT 0
@@ -54,9 +55,9 @@ static const char* PS4_MAC_ADDRESS = "01:02:03:04:05:06";
 
 static const uint32_t CONTROL_TICK_MS         = 20UL;   // 50 Hz main control loop
 static const uint32_t MODE_HOLD_CONFIRM_MS    = 500UL;  // Hold Options + D-Pad to switch modes
-static const uint32_t ABORT_HOLD_CONFIRM_MS   = 300UL;  // Hold Share to emergency-stop to IDLE_SAFE
+static const uint32_t ABORT_HOLD_CONFIRM_MS   = 300UL;  // Hold Create(Share) to abort to IDLE_SAFE
 static const uint32_t CONFIG_HOLD_CONFIRM_MS  = 500UL;  // Hold L3/R3 in IDLE_SAFE to toggle Lane/Stage
-static const uint32_t PS4_FEEDBACK_MIN_MS     = 250UL;  // Rate-limit PS4.sendToController()
+static const uint32_t PS5_FEEDBACK_MIN_MS     = 250UL;  // Rate-limit ps5.sendToController()
 
 // ============================================================================
 //  SHARED TYPES & ENUMS (Declared at top for Arduino multi-tab auto-prototyping)
@@ -64,9 +65,9 @@ static const uint32_t PS4_FEEDBACK_MIN_MS     = 250UL;  // Rate-limit PS4.sendTo
 
 enum RobotMode : uint8_t {
   MODE_IDLE_SAFE     = 0,  // Default boot state: motors stopped, arm held, bench diag active
-  MODE_MANUAL        = 1,  // Wireless PS4 drive + arm (Ramps & Loading Zone pickup)
-  MODE_LINE_FOLLOWER = 2,  // Fully autonomous 3-IR PID line follower (PS4 drive locked out!)
-  MODE_MAZE          = 3,  // Autonomous ultrasonic maze solver (PS4 drive locked out!)
+  MODE_MANUAL        = 1,  // Wireless PS5 drive + arm (Ramps & Loading Zone pickup)
+  MODE_LINE_FOLLOWER = 2,  // Fully autonomous 3-IR PID line follower (PS5 drive locked out!)
+  MODE_MAZE          = 3,  // Autonomous ultrasonic maze solver (PS5 drive locked out!)
   MODE_COMBAT_SUMO   = 4   // Autonomous Mini/Mega Sumo combat + edge avoidance
 };
 
@@ -140,8 +141,8 @@ struct RobotContext {
   RobotMode prevMode;
   LaneSide  lane;
   StageType stage;
-  bool      ps4Connected;
-  bool      ps4WasConnected;
+  bool      ps5Connected;
+  bool      ps5WasConnected;
   uint32_t  modeEnteredMs;
   uint32_t  lastControlTickMs;
 };
@@ -182,7 +183,7 @@ void startImuCalibration();
 
 // IR Calibration, Status LED & Non-Blocking Serial Bench Diagnostic (hardware.ino)
 void setIrThresholds(uint16_t leftT, uint16_t centerT, uint16_t rightT);
-void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps4Connected, bool gripLocked);
+void updateStatusLed(uint32_t nowMs, RobotMode mode, bool ps5Connected, bool gripLocked);
 void cancelBenchTest();
 void handleSerialBenchTest(uint32_t nowMs, RobotMode currentMode);
 
@@ -207,7 +208,7 @@ SensorSnapshot sensors = {};
 GripState      grip    = { false, false, false, false };
 
 // Flag set from BT Core-0 disconnect callback; handled safely in Core-1 loop()
-volatile bool g_ps4DisconnectFlag = false;
+volatile bool g_ps5DisconnectFlag = false;
 
 // Mode-switcher hold-to-confirm timers (non-blocking)
 static uint32_t s_abortHoldStartMs   = 0;
@@ -218,23 +219,23 @@ static uint32_t s_stageHoldStartMs   = 0;
 static bool     s_laneToggleLatched  = false;
 static bool     s_stageToggleLatched = false;
 
-// PS4 lightbar / rumble rate-limiter state
+// PS5 lightbar / rumble rate-limiter state
 static uint8_t       s_ledR = 0, s_ledG = 0, s_ledB = 0;
 static uint8_t       s_rumbleSmall = 0, s_rumbleLarge = 0;
 static uint32_t      s_rumbleEndMs      = 0;
-static volatile bool s_ps4FeedbackDirty = false;
-static uint32_t      s_lastPs4SendMs    = 0;
+static volatile bool s_ps5FeedbackDirty = false;
+static uint32_t      s_lastPs5SendMs    = 0;
 
 // ============================================================================
-//  PS4 BLUETOOTH EVENT CALLBACKS (Minimal — Core 0 safe!)
+//  PS5 BLUETOOTH EVENT CALLBACKS (Minimal — Core 0 safe!)
 // ============================================================================
 
-void onPs4Connect() {
-  s_ps4FeedbackDirty = true;
+void onPs5Connect() {
+  s_ps5FeedbackDirty = true;
 }
 
-void onPs4Disconnect() {
-  g_ps4DisconnectFlag = true;
+void onPs5Disconnect() {
+  g_ps5DisconnectFlag = true;
 }
 
 // ============================================================================
@@ -256,14 +257,14 @@ bool isAutonomousMode(RobotMode m) {
   return (m == MODE_LINE_FOLLOWER || m == MODE_MAZE);
 }
 
-void triggerPs4RumblePulse(uint8_t smallMotor, uint8_t largeMotor, uint32_t durationMs, uint32_t nowMs) {
+void triggerPs5RumblePulse(uint8_t smallMotor, uint8_t largeMotor, uint32_t durationMs, uint32_t nowMs) {
   s_rumbleSmall      = smallMotor;
   s_rumbleLarge      = largeMotor;
   s_rumbleEndMs      = nowMs + durationMs;
-  s_ps4FeedbackDirty = true;
+  s_ps5FeedbackDirty = true;
 }
 
-void refreshPs4Lightbar() {
+void refreshPs5Lightbar() {
   uint8_t r = 0, g = 0, b = 40;
   switch (robot.mode) {
     case MODE_IDLE_SAFE:
@@ -288,26 +289,26 @@ void refreshPs4Lightbar() {
     s_ledR             = r;
     s_ledG             = g;
     s_ledB             = b;
-    s_ps4FeedbackDirty = true;
+    s_ps5FeedbackDirty = true;
   }
 }
 
-void servicePs4Feedback(uint32_t nowMs) {
-  if (!robot.ps4Connected) {
+void servicePs5Feedback(uint32_t nowMs) {
+  if (!robot.ps5Connected) {
     return;
   }
   if (s_rumbleEndMs != 0 && (int32_t)(nowMs - s_rumbleEndMs) >= 0) {
     s_rumbleSmall      = 0;
     s_rumbleLarge      = 0;
     s_rumbleEndMs      = 0;
-    s_ps4FeedbackDirty = true;
+    s_ps5FeedbackDirty = true;
   }
-  if (s_ps4FeedbackDirty && (nowMs - s_lastPs4SendMs >= PS4_FEEDBACK_MIN_MS)) {
-    PS4.setLed(s_ledR, s_ledG, s_ledB);
-    PS4.setRumble(s_rumbleSmall, s_rumbleLarge);
-    PS4.sendToController();
-    s_lastPs4SendMs    = nowMs;
-    s_ps4FeedbackDirty = false;
+  if (s_ps5FeedbackDirty && (nowMs - s_lastPs5SendMs >= PS5_FEEDBACK_MIN_MS)) {
+    ps5.setLed(s_ledR, s_ledG, s_ledB);
+    ps5.setRumble(s_rumbleSmall, s_rumbleLarge);
+    ps5.sendToController();
+    s_lastPs5SendMs    = nowMs;
+    s_ps5FeedbackDirty = false;
   }
 }
 
@@ -338,8 +339,8 @@ void enterMode(RobotMode nextMode, uint32_t nowMs, const char* reason) {
     initCombatSumoMode(nowMs);
   }
 
-  refreshPs4Lightbar();
-  triggerPs4RumblePulse(120, 0, 180, nowMs);
+  refreshPs5Lightbar();
+  triggerPs5RumblePulse(120, 0, 180, nowMs);
 
   Serial.print(F("[MODE] "));
   Serial.print(modeToString(robot.prevMode));
@@ -351,39 +352,39 @@ void enterMode(RobotMode nextMode, uint32_t nowMs, const char* reason) {
 }
 
 // ============================================================================
-//  PS4 CONNECTION WATCHDOG & FAIL-SAFE STOP
+//  PS5 CONNECTION WATCHDOG & FAIL-SAFE STOP
 // ============================================================================
 
-void updatePs4Watchdog(uint32_t nowMs) {
-  bool connectedNow = PS4.isConnected();
+void updatePs5Watchdog(uint32_t nowMs) {
+  bool connectedNow = ps5.isConnected();
 
-  if (g_ps4DisconnectFlag) {
-    g_ps4DisconnectFlag = false;
+  if (g_ps5DisconnectFlag) {
+    g_ps5DisconnectFlag = false;
     connectedNow        = false;
   }
 
-  robot.ps4Connected = connectedNow;
+  robot.ps5Connected = connectedNow;
 
   // Edge: Newly connected
-  if (connectedNow && !robot.ps4WasConnected) {
-    Serial.println(F("[PS4] DualShock 4 CONNECTED."));
-    refreshPs4Lightbar();
-    triggerPs4RumblePulse(80, 0, 150, nowMs);
+  if (connectedNow && !robot.ps5WasConnected) {
+    Serial.println(F("[PS5] DualSense CONNECTED."));
+    refreshPs5Lightbar();
+    triggerPs5RumblePulse(80, 0, 150, nowMs);
   }
 
   // Edge: Disconnected — execute fail-safe!
-  if (!connectedNow && robot.ps4WasConnected) {
-    Serial.println(F("[FAILSAFE] PS4 DualShock 4 DISCONNECTED!"));
+  if (!connectedNow && robot.ps5WasConnected) {
+    Serial.println(F("[FAILSAFE] PS5 DualSense DISCONNECTED!"));
     if (!isAutonomousMode(robot.mode) || FAILSAFE_STOP_AUTONOMOUS_ON_DISCONNECT) {
       // Stop drive motors immediately so robot cannot Ring-Out off the elevated arena,
       // while preserving full servo/gripper holding torque for the 20 g Sudden Death load!
       stopMotorsImmediate();
       freezeArmInPlace();
-      enterMode(MODE_IDLE_SAFE, nowMs, "PS4_DISCONNECT_FAILSAFE");
+      enterMode(MODE_IDLE_SAFE, nowMs, "PS5_DISCONNECT_FAILSAFE");
     } else {
       // In competition autonomous mode (Maze / Line Follower), keep running legally
       // without wireless control per Rule 4.
-      Serial.println(F("[FAILSAFE] Autonomous mode active — continuing without PS4."));
+      Serial.println(F("[FAILSAFE] Autonomous mode active — continuing without PS5."));
     }
   }
 
@@ -391,10 +392,10 @@ void updatePs4Watchdog(uint32_t nowMs) {
   if (!connectedNow && (robot.mode == MODE_MANUAL || robot.mode == MODE_COMBAT_SUMO)) {
     stopMotorsImmediate();
     freezeArmInPlace();
-    enterMode(MODE_IDLE_SAFE, nowMs, "PS4_OFFLINE_GUARD");
+    enterMode(MODE_IDLE_SAFE, nowMs, "PS5_OFFLINE_GUARD");
   }
 
-  robot.ps4WasConnected = connectedNow;
+  robot.ps5WasConnected = connectedNow;
 }
 
 // ============================================================================
@@ -402,20 +403,20 @@ void updatePs4Watchdog(uint32_t nowMs) {
 // ============================================================================
 
 void updateModeSwitcher(uint32_t nowMs) {
-  if (!robot.ps4Connected) {
+  if (!robot.ps5Connected) {
     s_abortHoldStartMs = 0;
     s_modeHoldStartMs  = 0;
     s_pendingModeReq   = 0xFF;
     return;
   }
 
-  // 1. Emergency safe-stop to IDLE_SAFE from ANY mode: Hold SHARE for 300 ms
-  if (PS4.Share()) {
+  // 1. Emergency safe-stop to IDLE_SAFE from ANY mode: Hold CREATE (Share) for 300 ms
+  if (ps5.Share()) {
     if (s_abortHoldStartMs == 0) {
       s_abortHoldStartMs = nowMs;
     } else if (nowMs - s_abortHoldStartMs >= ABORT_HOLD_CONFIRM_MS) {
       if (robot.mode != MODE_IDLE_SAFE) {
-        enterMode(MODE_IDLE_SAFE, nowMs, "PS4_SHARE_ABORT");
+        enterMode(MODE_IDLE_SAFE, nowMs, "PS5_CREATE_ABORT");
       } else {
         stopMotorsImmediate();
         freezeArmInPlace();
@@ -429,11 +430,11 @@ void updateModeSwitcher(uint32_t nowMs) {
 
   // 2. RULE 4 COMPLIANCE: During autonomous Line Follower or Maze, NEVER read
   //    drive sticks or triggers. Allow ONLY:
-  //    - SHARE hold (handled above) to abort to IDLE_SAFE
+  //    - CREATE (Share) hold (handled above) to abort to IDLE_SAFE
   //    - OPTIONS + DOWN hold during Maze to enter MANUAL inside the Loading Zone
   //      (Group Stage has no Changing Mode Zones; switch is wireless per Rule 4).
   if (isAutonomousMode(robot.mode)) {
-    if (robot.mode == MODE_MAZE && PS4.Options() && PS4.Down()) {
+    if (robot.mode == MODE_MAZE && ps5.Options() && ps5.Down()) {
       if (s_modeHoldStartMs == 0) {
         s_modeHoldStartMs = nowMs;
       } else if (nowMs - s_modeHoldStartMs >= MODE_HOLD_CONFIRM_MS) {
@@ -452,19 +453,19 @@ void updateModeSwitcher(uint32_t nowMs) {
   //      OPTIONS + RIGHT -> MODE_MAZE
   //      OPTIONS + DOWN  -> MODE_MANUAL
   //      OPTIONS + LEFT  -> MODE_COMBAT_SUMO
-  if (PS4.Options()) {
+  if (ps5.Options()) {
     uint8_t req = 0xFF;
-    if      (PS4.Up())    req = MODE_LINE_FOLLOWER;
-    else if (PS4.Right()) req = MODE_MAZE;
-    else if (PS4.Down())  req = MODE_MANUAL;
-    else if (PS4.Left())  req = MODE_COMBAT_SUMO;
+    if      (ps5.Up())    req = MODE_LINE_FOLLOWER;
+    else if (ps5.Right()) req = MODE_MAZE;
+    else if (ps5.Down())  req = MODE_MANUAL;
+    else if (ps5.Left())  req = MODE_COMBAT_SUMO;
 
     if (req != 0xFF) {
       if (req != s_pendingModeReq) {
         s_pendingModeReq  = req;
         s_modeHoldStartMs = nowMs;
       } else if (nowMs - s_modeHoldStartMs >= MODE_HOLD_CONFIRM_MS) {
-        enterMode((RobotMode)req, nowMs, "PS4_OPTIONS_DPAD");
+        enterMode((RobotMode)req, nowMs, "PS5_OPTIONS_DPAD");
         s_pendingModeReq  = 0xFF;
         s_modeHoldStartMs = 0;
       }
@@ -481,14 +482,14 @@ void updateModeSwitcher(uint32_t nowMs) {
   //    Hold L3 (500 ms) -> toggle LANE_A / LANE_B (mirrored track selector)
   //    Hold R3 (500 ms) -> toggle STAGE_GROUP / STAGE_KNOCKOUT
   if (robot.mode == MODE_IDLE_SAFE) {
-    if (PS4.L3()) {
+    if (ps5.L3()) {
       if (s_laneHoldStartMs == 0) {
         s_laneHoldStartMs = nowMs;
       } else if (!s_laneToggleLatched && (nowMs - s_laneHoldStartMs >= CONFIG_HOLD_CONFIRM_MS)) {
         robot.lane          = (robot.lane == LANE_A) ? LANE_B : LANE_A;
         s_laneToggleLatched = true;
-        refreshPs4Lightbar();
-        triggerPs4RumblePulse(100, 0, 120, nowMs);
+        refreshPs5Lightbar();
+        triggerPs5RumblePulse(100, 0, 120, nowMs);
         Serial.print(F("[CFG] Mirrored Lane -> "));
         Serial.println(robot.lane == LANE_A ? F("LANE_A") : F("LANE_B"));
       }
@@ -497,13 +498,13 @@ void updateModeSwitcher(uint32_t nowMs) {
       s_laneToggleLatched = false;
     }
 
-    if (PS4.R3()) {
+    if (ps5.R3()) {
       if (s_stageHoldStartMs == 0) {
         s_stageHoldStartMs = nowMs;
       } else if (!s_stageToggleLatched && (nowMs - s_stageHoldStartMs >= CONFIG_HOLD_CONFIRM_MS)) {
         robot.stage          = (robot.stage == STAGE_GROUP) ? STAGE_KNOCKOUT : STAGE_GROUP;
         s_stageToggleLatched = true;
-        triggerPs4RumblePulse(0, 120, 160, nowMs);
+        triggerPs5RumblePulse(0, 120, 160, nowMs);
         Serial.print(F("[CFG] Competition Stage -> "));
         Serial.println(robot.stage == STAGE_GROUP ? F("STAGE_GROUP (5 min, 2-way)")
                                                   : F("STAGE_KNOCKOUT (10 min, Gauntlet)"));
@@ -534,24 +535,24 @@ void setup() {
   Serial.println();
   Serial.println(F("========================================================="));
   Serial.println(F(" Tech Rumble 2 — ESP32 DevKit V1 Firmware (v2.0 Full PCB)"));
-  Serial.println(F(" Core 2.0.17 | 2x TB6612FNG | PCA9685 | MPU-6050 | PS4"));
+  Serial.println(F(" Core 2.0.17 | 2x TB6612FNG | PCA9685 | MPU-6050 | PS5"));
   Serial.println(F("========================================================="));
 
   // 1. Initialize all hardware safely (motors OFF, arm smoothly stowed)
   initHardware();
 
-  // 2. Initialize PS4 DualShock 4 Classic Bluetooth stack
-  PS4.attachOnConnect(onPs4Connect);
-  PS4.attachOnDisconnect(onPs4Disconnect);
-  PS4.begin(PS4_MAC_ADDRESS);
+  // 2. Initialize PS5 DualSense Classic Bluetooth stack
+  ps5.attachOnConnect(onPs5Connect);
+  ps5.attachOnDisconnect(onPs5Disconnect);
+  ps5.begin(PS5_MAC_ADDRESS);
 
   robot.mode              = MODE_IDLE_SAFE;
   robot.prevMode          = MODE_IDLE_SAFE;
   robot.modeEnteredMs     = millis();
   robot.lastControlTickMs = robot.modeEnteredMs;
 
-  Serial.print(F("[PS4] Waiting for DualShock 4 on MAC: "));
-  Serial.println(PS4_MAC_ADDRESS);
+  Serial.print(F("[PS5] Waiting for DualSense on MAC: "));
+  Serial.println(PS5_MAC_ADDRESS);
   Serial.println(F("[BOOT] Ready in MODE_IDLE_SAFE. Send '?' over Serial for bench tests."));
 }
 
@@ -559,8 +560,8 @@ void loop() {
   const uint32_t nowMs = millis();
 
   // 1. High-frequency non-blocking hardware servicing:
-  //    3-channel independent ultrasonics, IR sampling, grip debounce,
-  //    motor slew-rate, 20 ms smooth servo interpolation, and bench tests.
+  //    3-channel independent ultrasonics, IR sampling, MPU-6050 IMU,
+  //    TB6612FNG motor slew-rate, 20 ms PCA9685 smooth servos, and bench tests.
   updateHardware(nowMs);
 
   // 2. Non-blocking Serial bench diagnostic console (guarded to MODE_IDLE_SAFE)
@@ -585,8 +586,8 @@ void loop() {
       grip.loadLostAlarm = false;
     }
 
-    // Enforce PS4 disconnect fail-safe & safe mode transitions
-    updatePs4Watchdog(nowMs);
+    // Enforce PS5 disconnect fail-safe & safe mode transitions
+    updatePs5Watchdog(nowMs);
     updateModeSwitcher(nowMs);
 
     // Dispatch current competition mode
@@ -608,8 +609,8 @@ void loop() {
         break;
     }
 
-    // Update Status LED & rate-limited PS4 lightbar/rumble feedback
-    updateStatusLed(nowMs, robot.mode, robot.ps4Connected, grip.gripLockActive);
-    servicePs4Feedback(nowMs);
+    // Update Status LED & rate-limited PS5 lightbar/rumble feedback
+    updateStatusLed(nowMs, robot.mode, robot.ps5Connected, grip.gripLockActive);
+    servicePs5Feedback(nowMs);
   }
 }

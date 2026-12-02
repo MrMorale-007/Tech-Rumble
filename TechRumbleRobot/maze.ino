@@ -7,7 +7,7 @@
  *   - Zero GPIO, LEDC, ADC, or ISR code here. All sensor reads and motor
  *     commands go strictly through hardware.ino HAL functions and global
  *     snapshots (sensors, grip, robot).
- *   - NEVER reads PS4 drive sticks/triggers (sending drive commands during
+ *   - NEVER reads PS5 drive sticks/triggers (sending drive commands during
  *     autonomous Maze loses the match per Rule 4!).
  *   - 100% non-blocking millis() state machine (called at 50 Hz from loop()).
  *

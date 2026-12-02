@@ -5,15 +5,15 @@
 ---
 
 ## Step 1 — Flat Sketch Core & Isolated Hardware Layer (`TechRumbleRobot.ino`, `hardware.ino`)
-- Boot into `MODE_IDLE_SAFE` (prevents Rule 5 false starts); `PS4Controller` (`aed3`) DualShock 4 Bluetooth connection & disconnect fail-safe (stops motors while preserving full PCA9685 servo holding torque).
-- Rule 4 compliant mode switcher (`Share` abort, `Options + D-Pad` hold-to-confirm mode switches, `L3`/`R3` mirrored `LANE_A`/`LANE_B` & `STAGE_GROUP`/`STAGE_KNOCKOUT` toggles; PS4 drive inputs locked out in autonomous modes).
+- Boot into `MODE_IDLE_SAFE` (prevents Rule 5 false starts); `ps5-esp32` (`rodneybakiskan`, `<ps5Controller.h>`) DualSense Bluetooth connection & disconnect fail-safe (stops motors while preserving full PCA9685 servo holding torque).
+- Rule 4 compliant mode switcher (`Create/Share` abort, `Options + D-Pad` hold-to-confirm mode switches, `L3`/`R3` mirrored `LANE_A`/`LANE_B` & `STAGE_GROUP`/`STAGE_KNOCKOUT` toggles; PS5 drive inputs locked out in autonomous modes).
 - **2× TB6612FNG (`U4` Front FL/FR, `U5` Rear RL/RR):** 4 independent Core `2.0.17` LEDC PWM channels (`20 kHz` 8-bit silent MOSFET PWM: `25/27/26`, `13/14/12`, `15/4/2`, `5/16/17`), per-wheel invert flags, active short-brake, and 4-wheel sequential `'m'` bench test.
 - **Shared Custom I2C Bus (`SDA=IO18, SCL=IO19`, `400 kHz`, `5 ms` timeout, zero extra libraries):**
   - **`PCA9685` (`0x40`, `J1`):** Raw `<Wire.h>` 12-bit 50 Hz driver for 4× MG996R servos (`Ch 0..3`) with `<= 50 cm` height limits, 5 named poses, smooth 20 ms interpolation, and software Sudden Death Grip-Lock.
   - **`MPU-6050` (`0x68`, `J2`):** Raw `<Wire.h>` `100 Hz` IMU driver (`44 Hz` DLPF, non-blocking `1.2 s` stationary gyro-Z bias calibration at boot, yaw/pitch/roll/accel telemetry, automatic timed fallback if disconnected).
-- **Sensors:** 3 independent HC-SR04 ultrasonic `IRAM_ATTR` channels (`UC1: 32/33`, `UC2: 23/36`, `UC3: 21/22` with `1k/2k` dividers) + 3× ADC1 TCRT5000 IR sensors (`IR1: 39`, `IR2: 34`, `IR3: 35`). `HAS_GRIP_SWITCH=0` & `HAS_STATUS_LED=0` protect `GPIO 4` & `GPIO 2` (`U5 Motor2A`); DualShock 4 RGB Lightbar provides live status feedback.
+- **Sensors:** 3 independent HC-SR04 ultrasonic `IRAM_ATTR` channels (`UC1: 32/33`, `UC2: 23/36`, `UC3: 21/22` with `1k/2k` dividers) + 3× ADC1 TCRT5000 IR sensors (`IR1: 39`, `IR2: 34`, `IR3: 35`). `HAS_GRIP_SWITCH=0` & `HAS_STATUS_LED=0` protect `GPIO 4` & `GPIO 2` (`U5 Motor2A`); DualSense lightbar / Serial provides live status feedback.
 
-## Step 2 — Manual PS4 Drive & 4-DOF Robotic Arm Control (`manual.ino`)
+## Step 2 — Manual PS5 Drive & 4-DOF Robotic Arm Control (`manual.ino`)
 - Arcade drive (`LStickY` throttle + `RStickX` steering) with deadzone, expo blending, 3 speed gears (`L2` Precision for Loading Zone/Ramps ribs, Normal, `R2` Boost for serrated ramp), and `L3` active TB6612FNG short-brake.
 - Non-blocking incremental 4-DOF arm jogging via `PCA9685` (`D-Pad` Base/Shoulder ignored while `Options` held; vertical-dominant `RStickY` Elbow), face-button presets (`Cross`, `Square`, `Triangle` auto-arms Grip-Lock when jaws closed, `Circle`), `R1` smooth gripper close, `Touchpad` Grip-Lock toggle, and guarded `L1 + Circle (300 ms)` Deposit release.
 

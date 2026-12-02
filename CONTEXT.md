@@ -8,12 +8,12 @@
 - **Arduino Core:** **ESP32 Arduino Core `2.0.17` (`2.x`)**
   - **Boards Manager URL:** `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
   - **CRITICAL API RULE:** Use Core `2.x` LEDC functions (`ledcSetup()`, `ledcAttachPin()`, `ledcWrite()`). Do **NOT** use Core `3.x` `ledcAttach()`.
-- **Wireless Controller:** Sony PS4 DualShock 4 via **`PS4Controller` (`aed3`)** library — **NOT PS5**.
-- **Required Libraries:** `PS4Controller` (`aed3`) + built-in `<Wire.h>` and `<Preferences.h>`. **Zero external PCA9685 or MPU-6050 libraries needed** (both run over raw `<Wire.h>` I2C inside `hardware.ino`).
+- **Wireless Controller:** Sony PS5 DualSense via **`ps5-esp32` (`rodneybakiskan`, `<ps5Controller.h>`)** (`https://github.com/rodneybakiskan/ps5-esp32`).
+- **Required Libraries:** `ps5-esp32` (`rodneybakiskan`) + built-in `<Wire.h>` and `<Preferences.h>`. **Zero external PCA9685 or MPU-6050 libraries needed** (both run over raw `<Wire.h>` I2C inside `hardware.ino`).
 - **Firmware Structure:** Strictly flat Arduino sketch inside `TechRumbleRobot/` using **`.ino` tabs only**:
-  - `TechRumbleRobot/TechRumbleRobot.ino` — Main state machine, mode dispatcher, PS4 watchdog, global constants & shared structs
+  - `TechRumbleRobot/TechRumbleRobot.ino` — Main state machine, mode dispatcher, PS5 watchdog, global constants & shared structs
   - `TechRumbleRobot/hardware.ino` — **ALL** GPIO, Core `2.0.17` LEDC PWM (2× TB6612FNG, 4 independent channels at `20 kHz`), shared custom I2C (`SDA=18, SCL=19`) for `PCA9685` (`0x40`) servos & `MPU-6050` (`0x68`) IMU, 3-channel independent ultrasonic ISRs, ADC1 IR sampling, and Serial bench-test helper
-  - `TechRumbleRobot/manual.ino` — PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper control via `PCA9685` with software Sudden Death Grip-Lock
+  - `TechRumbleRobot/manual.ino` — PS5 DualSense arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper control via `PCA9685` with software Sudden Death Grip-Lock
   - `TechRumbleRobot/line_follower.ino` — Fully autonomous 3-IR PID line follower with MPU-6050 heading hold across the `5 cm` gap, `90°`/`45°` corner recovery, and end bars
   - `TechRumbleRobot/maze.ino` — Autonomous 3-ultrasonic wall-centering maze solver with closed-loop MPU-6050 gyro `90°`/`180°` turns (automatic timed fallback), mirrored Lane A/B, dead-end simplification, and ESP32 NVS Learn/Replay
   - `TechRumbleRobot/sumo.ino` — Autonomous Mini/Mega Sumo combat mode (`5 s` countdown, arm tuck, dohyo ring-edge escape with MPU-6050 `155°` pivot, 3-ultrasonic Search/Align/Ram)
@@ -26,7 +26,7 @@
 
 | Subsystem | Components | Physical / Electrical Notes |
 | :--- | :--- | :--- |
-| **MCU** | 1× 38-Pin ESP32 DevKit V1 (`U1`, `U2`/`U3`) | Classic Bluetooth active for PS4 → **ADC2 unavailable**; all IR sensors use **ADC1 only**. Powered via `+5V → L1 (Schottky Diode) → C3 (1000 µF) → +5VIN`. ESP32 `3V3` pin left NC (`P4 PowerIN3.3V` supplies external `3V3` logic rail). |
+| **MCU** | 1× 38-Pin ESP32 DevKit V1 (`U1`, `U2`/`U3`) | Classic Bluetooth active for PS5 DualSense → **ADC2 unavailable**; all IR sensors use **ADC1 only**. Powered via `+5V → L1 (Schottky Diode) → C3 (1000 µF) → +5VIN`. ESP32 `3V3` pin left NC (`P4 PowerIN3.3V` supplies external `3V3` logic rail). |
 | **Drive Motors** | 4× JGA25-370 Geared DC Motors (`M1–M4`) | 4WD skid-steer; 65 mm tires (actual OD `68 mm` per CAD). |
 | **Motor Drivers** | 2× **TB6612FNG** Dual MOSFET H-Bridge (`U4` Front, `U5` Rear) | **4 completely independent channels** (`1.2 A` cont / `3.2 A` peak per ch, `20 kHz` silent LEDC PWM, `STBY = 3V3`, `VCC = 3V3`, `C1`/`C2 = 1000 µF` bulk caps on `VM`). `U4` = Front (`M1=FL`, `M2=FR`); `U5` = Rear (`M3=RL`, `M4=RR`). |
 | **Servo Driver** | 1× **PCA9685** 16-Ch 12-bit I2C PWM (`J1`, `0x40`) | Shares custom I2C (`SDA=18`, `SCL=19`, `3V3` logic, `OE` NC = enabled). **Feed green `V+`/`GND` screw terminal directly from high-current external 5 V Buck Converter** (never through `J1` Pin 1!). Channels `0..3` = Base, Shoulder, Elbow, Gripper. |
@@ -46,7 +46,7 @@
 > - `GPIO 0 (BOOT)`: Untouched (only remaining unused non-flash pin).
 > - `GPIO 6–11` (`CLK, D0, D1, D2, D3, CMD`): Internal SPI flash — **UNTOUCHED**.
 > - **Important PCB Notes:**
->   - `GPIO 2` is **`U5 Motor2A AIN2`** (`HAS_STATUS_LED = 0` — firmware NEVER toggles `GPIO 2` as an LED! Status is shown on the PS4 DualShock 4 RGB Lightbar).
+>   - `GPIO 2` is **`U5 Motor2A AIN2`** (`HAS_STATUS_LED = 0` — firmware NEVER toggles `GPIO 2` as an LED! Status is shown via PS5 DualSense lightbar / Serial).
 >   - `GPIO 4` is **`U5 Motor2A AIN1`** (`HAS_GRIP_SWITCH = 0` — software Sudden Death Grip-Lock protects gripper release with `L1 + Circle`!).
 >   - `GPIO 12` (`MTDI`) is **`U4 Motor1B BIN2`** — TB6612FNG inputs have weak internal pull-downs keeping `IO12` LOW at boot; never add an external pull-up on `IO12` and bench-verify boot/flashing with `U4` seated.
 

@@ -19,7 +19,7 @@ https://espressif.github.io/arduino-esp32/package_esp32_index.json
 1. Open **Tools → Board → Boards Manager...**
 2. Search for **`esp32`** by **Espressif Systems**.
 3. Select version **`2.0.17`** from the version dropdown and click **Install**.
-   - > **Why `2.0.17`?** The firmware uses ESP32 Core `2.x` LEDC APIs (`ledcSetup`, `ledcAttachPin`, `ledcWrite`) and the `PS4Controller` (`aed3`) Bluetooth library, which breaks on Core `3.x`.
+   - > **Why `2.0.17`?** The firmware uses ESP32 Core `2.x` LEDC APIs (`ledcSetup`, `ledcAttachPin`, `ledcWrite`) and the `ps5-esp32` Classic Bluetooth library, which breaks on Core `3.x`.
 
 ### 3. Board & Port Settings
 - **Board:** `DOIT ESP32 DEVKIT V1` (or `ESP32 Dev Module`)
@@ -27,7 +27,7 @@ https://espressif.github.io/arduino-esp32/package_esp32_index.json
 - **Serial Monitor Baud Rate:** `115200`
 
 ### 4. Required Libraries (Only 1 External Install!)
-- **`PS4Controller`** by **`aed3`** (Sony DualShock 4 — NOT PS5)
+- **`ps5-esp32`** by **`rodneybakiskan`** (`https://github.com/rodneybakiskan/ps5-esp32`, header `<ps5Controller.h>`) — download ZIP → **Sketch → Include Library → Add .ZIP Library...**
 - Built into ESP32 Core `2.0.17` (no extra install needed): **`Wire`** (drives both `PCA9685` & `MPU-6050` directly!) and **`Preferences`** (NVS Maze Replay)
 
 ---
@@ -38,9 +38,9 @@ Open `TechRumbleRobot/TechRumbleRobot.ino` in Arduino IDE; all 6 flat `.ino` tab
 
 | File | Responsibility |
 | :--- | :--- |
-| `TechRumbleRobot.ino` | Main state machine, mode dispatcher, PS4 watchdog, global constants & structs |
+| `TechRumbleRobot.ino` | Main state machine, mode dispatcher, PS5 DualSense watchdog, global constants & structs |
 | `hardware.ino` | Isolated HAL — 2× `TB6612FNG` (`20 kHz` 4-ch LEDC), shared I2C (`IO18/IO19`) for `PCA9685` (`0x40`) servos & `MPU-6050` (`0x68`) IMU, 3× HC-SR04 ISRs, 3× TCRT5000 ADC1 IR, Serial bench-test (`?`) |
-| `manual.ino` | PS4 DualShock 4 arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper via `PCA9685` with Sudden Death Grip-Lock |
+| `manual.ino` | PS5 DualSense arcade drive (Ramps / Loading Zone) & 4-DOF arm/gripper via `PCA9685` with Sudden Death Grip-Lock |
 | `line_follower.ino` | Autonomous 3-IR PID line follower, MPU-6050 heading-held `5 cm` gap bridge, `90°`/`45°` corner recovery |
 | `maze.ino` | Autonomous 3-ultrasonic wall-centering maze solver with closed-loop MPU-6050 gyro `90°`/`180°` turns (timed fallback), Lane A/B, dead-end simplification, NVS Learn & Replay |
 | `sumo.ino` | Autonomous Sumo mode (`5 s` countdown, arm tuck, dohyo ring-edge escape with MPU-6050 `155°` pivot, 3-US Search/Align/Ram) |
