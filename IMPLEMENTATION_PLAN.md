@@ -1,31 +1,42 @@
-# Tech Rumble 2 — Phase 1 Implementation Plan (Completed — v2.0 Full PCB)
+# Tech Rumble 2 — Step-by-Step Firmware Plan (`BAWADAAK/`)
 
-> **Status:** 100% Implemented & Verified across all 6 flat `.ino` tabs inside `TechRumbleRobot/` (zero `.h`/`.cpp` files; locked 100% to [Full PinOut Scheme.png](file:///home/goodkid/Desktop/Tech%20Rumble/Full%20PinOut%20Scheme.png)).
+We are building and hardware-verifying the robot firmware **step-by-step from zero** inside `/home/goodkid/Desktop/Tech Rumble/BAWADAAK/` (`BAWADAAK.ino` + `hardware.ino`).
 
 ---
 
-## Step 1 — Flat Sketch Core & Isolated Hardware Layer (`TechRumbleRobot.ino`, `hardware.ino`)
-- Boot into `MODE_IDLE_SAFE` (prevents Rule 5 false starts); `ps5-esp32` (`rodneybakiskan`, `<ps5Controller.h>`) DualSense Bluetooth connection & disconnect fail-safe (stops motors while preserving full PCA9685 servo holding torque).
-- Rule 4 compliant mode switcher (`Create/Share` abort, `Options + D-Pad` hold-to-confirm mode switches, `L3`/`R3` mirrored `LANE_A`/`LANE_B` & `STAGE_GROUP`/`STAGE_KNOCKOUT` toggles; PS5 drive inputs locked out in autonomous modes).
-- **2× TB6612FNG (`U4` Front FL/FR, `U5` Rear RL/RR):** 4 independent Core `2.0.17` LEDC PWM channels (`20 kHz` 8-bit silent MOSFET PWM: `25/27/26`, `13/14/12`, `15/4/2`, `5/16/17`), per-wheel invert flags, active short-brake, and 4-wheel sequential `'m'` bench test.
-- **Shared Custom I2C Bus (`SDA=IO18, SCL=IO19`, `400 kHz`, `5 ms` timeout, zero extra libraries):**
-  - **`PCA9685` (`0x40`, `J1`):** Raw `<Wire.h>` 12-bit 50 Hz driver for 4× MG996R servos (`Ch 0..3`) with `<= 50 cm` height limits, 5 named poses, smooth 20 ms interpolation, and software Sudden Death Grip-Lock.
-  - **`MPU-6050` (`0x68`, `J2`):** Raw `<Wire.h>` `100 Hz` IMU driver (`44 Hz` DLPF, non-blocking `1.2 s` stationary gyro-Z bias calibration at boot, yaw/pitch/roll/accel telemetry, automatic timed fallback if disconnected).
-- **Sensors:** 3 independent HC-SR04 ultrasonic `IRAM_ATTR` channels (`UC1: 32/33`, `UC2: 23/36`, `UC3: 21/22` with `1k/2k` dividers) + 3× ADC1 TCRT5000 IR sensors (`IR1: 39`, `IR2: 34`, `IR3: 35`). `HAS_GRIP_SWITCH=0` & `HAS_STATUS_LED=0` protect `GPIO 4` & `GPIO 2` (`U5 Motor2A`); DualSense lightbar / Serial provides live status feedback.
+## Completed Steps
 
-## Step 2 — Manual PS5 Drive & 4-DOF Robotic Arm Control (`manual.ino`)
-- Arcade drive (`LStickY` throttle + `RStickX` steering) with deadzone, expo blending, 3 speed gears (`L2` Precision for Loading Zone/Ramps ribs, Normal, `R2` Boost for serrated ramp), and `L3` active TB6612FNG short-brake.
-- Non-blocking incremental 4-DOF arm jogging via `PCA9685` (`D-Pad` Base/Shoulder ignored while `Options` held; vertical-dominant `RStickY` Elbow), face-button presets (`Cross`, `Square`, `Triangle` auto-arms Grip-Lock when jaws closed, `Circle`), `R1` smooth gripper close, `Touchpad` Grip-Lock toggle, and guarded `L1 + Circle (300 ms)` Deposit release.
+### Step 1 — PS4 DualShock 4 Pure Digital Car Movement (Done & Verified)
+- Connect Sony PS4 DualShock 4 via `PS4Controller` (`aed3`, Host MAC `f4:c8:8a:4a:b6:08`) with instant motor-stop fail-safe on disconnect.
+- Pure digital `HIGH`/`LOW` motor control on the 8 direction pins (`FL: 27/26`, `FR: 14/12`, `RL: 4/2`, `RR: 16/17` — no PWM).
+- 8-direction Arcade 2-Stick driving (`LStickY` forward/reverse, `RStickX` spot turns & smooth arc turns, `L3` active short-brake, `Share` Safe Pause toggle with Green/Blue DualShock 4 lightbar).
+- Serial `'m'` 4-wheel sequential forward test (`FL → FR → RL → RR`).
 
-## Step 3 — Autonomous 3-IR Line Follower (`line_follower.ino`)
-- Non-blocking `50 Hz` weighted 3-IR PID controller with anti-windup, D-kick suppression, curve slowdown, and Sudden Death speed/slew caps.
-- Arena feature handling: `900 ms` start-bar clearance, **MPU-6050 yaw heading-held** `380 ms` straight bridge across the `5 cm` line gap (`LF_GAP_YAW_KP`), `lastLineDir` pivot recovery for `90°`/`45°` corners, `1800 ms` Ring-Out lost-line brake fail-safe, and debounced `24 cm` End-Bar stop (Group stop vs Knockout `550 ms` CMZ pull-in).
+### Step 2 — 3× HC-SR04 Ultrasonic Sensors (Done & Verified)
+- Non-blocking `IRAM_ATTR` `CHANGE` echo interrupts + 3-phase sequential `25 ms` triggering + 3-sample median filter in `hardware.ino`.
+- Live bench-verified sensor pinout: **Front = `21/22`**, **Left = `32/33`**, **Right = `23/36`**.
+- Serial `'u'` 5 Hz live ultrasonic distance monitor (`Front / Left / Right cm`).
 
-## Step 4 — Autonomous Ultrasonic + MPU-6050 Maze Solver with NVS Learn & Replay (`maze.ino`)
-- Non-blocking 5-state machine (`ADVANCE`, `PULLIN`, `SETTLE`, `DECIDE`, `TURN`) combining 3 independent HC-SR04 ultrasonics (wall-centering P-control in `35 cm` corridors) with **MPU-6050 straight heading hold** across open junctions and **closed-loop MPU-6050 yaw-gyro `90°` & `180°` turns** (`±2.5°` stop tolerance with smooth final-`28°` decel + automatic timed fallback if IMU offline).
-- Mirrored `LANE_A` (Left-Hand) / `LANE_B` (Right-Hand) exploration with iterative dead-end path simplification persisted to ESP32 `Preferences` NVS (`tr2_maze`: `"path_a"` / `"path_b"`) for automatic Replay runs with live wall-mismatch fallback and front-US anti-stuck watchdog.
+### Step 3 — 3× Digital IR Line Sensors (Done)
+- Non-blocking `200 Hz` `digitalRead` (`HIGH`/`LOW`) on **Left = `39`**, **Center = `34`**, **Right = `35`**.
+- Serial `'r'` 5 Hz live Digital IR monitor (`0/1` + `BLK/WHT` + 3-bit mask) and `'p'` polarity toggle.
 
-## Step 5 — Autonomous Sumo Combat Mode (`sumo.ino`) & Full 6-Tab Audit
-- Non-blocking `5000 ms` start countdown + automatic arm stow/tuck (`POSE_COMBAT_TUCK` if locked, `POSE_HOME_STOW` if empty).
-- Highest-priority 3-IR dohyo ring-edge avoidance (`60 ms` brake → `320 ms` reverse → **closed-loop MPU-6050 `155°` pivot** with timed fallback) + 3-ultrasonic Search / Align / Full Ram state machine.
-- Full 6-tab invariant audit, 23-pin PCB match check, `-Wall -Wextra -Werror` compile check, and automated runtime unit tests (PCA9685, MPU-6050, TB6612FNG, Line Follower, Maze, Sumo).
+### Step 4 — High-Speed Ultrasonic + MPU-6050 Autonomous Mode (Done — Ready for Bench Test)
+- Raw `<Wire.h>` `MPU-6050` (`0x68`/`0x69`) on `SDA = 18`, `SCL = 19` (`100 Hz` yaw integration + stationary boot calibration).
+- [ultrasonic_auto.ino](file:///home/goodkid/Desktop/Tech%20Rumble/BAWADAAK/ultrasonic_auto.ino): Full-speed reactive navigation with fast corridor Arc-Nudge centering, `85 ms` short-brake at front wall, `Left vs Right` comparison, and closed-loop MPU-6050 `90°` & `180°` dead-end turns.
+- **`Triangle`** button set as main **Manual ↔ Autonomous** toggle (Rule 4 PS4 stick lockout enforced in Autonomous mode).
+
+### Step 5 — Pure Digital 3-IR Autonomous Line Follower (Done — Ready for Bench Test)
+- [line_follower.ino](file:///home/goodkid/Desktop/Tech%20Rumble/BAWADAAK/line_follower.ino): Digital 3-IR state machine (`39, 34, 35`) handling `800 ms` start-bar pass-through, `110`/`011` arc curves, `100`/`001` sharp `90°`/`45°` corners, `450 ms` straight `5 cm` gap bridge, `2.2 s` Ring-Out stop fail-safe, and debounced `111` End-Bar brake & stop.
+- **`Square`** button set as **IR Line Follower (Yellow LED) ↔ Manual (Green LED)** toggle alongside **`Triangle`** (**Ultrasonic Auto Purple LED**).
+
+---
+
+## Next Step (Prepared & On Hold Pending IR Approval)
+
+### Step 6 — PCA9685 (`0x40` on `18/19`) 6-Servo Robotic Arm & Gripper (`#define ENABLE_ROBOT_ARM 0`)
+- Converted from `Arduino_robot_arm_bluetooth.ino` to ESP32 inside [robot_arm.ino](file:///home/goodkid/Desktop/Tech%20Rumble/BAWADAAK/robot_arm.ino) and [hardware.ino](file:///home/goodkid/Desktop/Tech%20Rumble/BAWADAAK/hardware.ino):
+  - Raw `<Wire.h>` PCA9685 driver at `0x40`, **`60 Hz`** (`prescale = 101`), exact 6 channels **`{ 0, 4, 8, 9, 10, 11 }`**, `150..600` tick mapping (`375` = `90°` middle).
+  - Removed AVR `<SoftwareSerial.h>` (`BTSerial(10, 11)`), `<Adafruit_PWMServoDriver.h>`, and all blocking `delay(10)` / `delay(1000)` calls.
+  - Added 100% non-blocking `10 ms` smooth servo stepping, 10-pose Save/Play/Loop (`S`, `P`, `St`, `R`, `LoopON`, `LoopOFF`), Serial `<1..6>,<0..180>` test commands, PS4 manual 6-servo jogging, Rule 2 per-servo tick limits, and Rule 3 Sudden Death Grip-Lock (`Touchpad` toggle + `L1 + Circle` 300 ms guarded release).
+- Currently **ON HOLD (`#define ENABLE_ROBOT_ARM 0` in `BAWADAAK.ino`)** so IR Line Follower (`Square`) is tested and approved first, then flipped to `1` last.

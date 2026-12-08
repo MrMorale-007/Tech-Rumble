@@ -8,7 +8,7 @@
 ## 1. Robot Specifications, Safety & Inspection Limits (Rule 2 & Rule 9)
 
 - [ ] **Max Dimensions:** `25 cm (L) × 25 cm (W) × 50 cm (H)` **at any point during the match**, including the robotic arm at absolute maximum vertical extension.
-  - *Firmware lock:* Hard-clamp shoulder/elbow servo angles in `hardware.ino` so the arm can never exceed 50 cm height or expand past 25×25 cm when stowed/checked.
+  - *Firmware lock:* Hard-clamp shoulder/elbow servo angles in `BAWADAAK/hardware.ino` so the arm can never exceed 50 cm height or expand past 25×25 cm when stowed/checked.
 - [ ] **Fixed Size:** Robot may not grow beyond size limits during a match, and nothing may be detached on purpose.
 - [ ] **Max Weight:** `5 kg`.
 - [ ] **Voltage Limit:** Strict maximum `12.0 V` anywhere in the circuit (`13.0 V` max allowance for a fully charged battery at inspection). **NO step-up / boost DC converters** raising voltage above battery voltage.
@@ -38,8 +38,7 @@
 - [ ] **Deposit Requirement (Rule 1):** Load is released by the arm into the Pocket and **stays there for 3 seconds**, confirmed by the referee.
 - [ ] **Firmware Safety Locks Required:**
   - Continuous gripper hold torque (never detach/de-energize gripper servo while carrying load).
-  - Debounced grip microswitch monitoring (`PIN_GRIP_SWITCH`) with sudden-death arming & slip-recovery hold.
-  - Guarded gripper release (e.g., deliberate multi-button combo `L1 + R1 + Circle` when Sudden Death is armed) so an accidental single tap or PS4 disconnect can NEVER drop the load.
+  - Guarded gripper release (deliberate multi-button combo `L1 + Circle` when Sudden Death Grip-Lock is armed) so an accidental single tap or PS4 disconnect can NEVER drop the load.
   - On PS4 Bluetooth disconnect: stop drive motors immediately, **freeze/hold all servo positions and gripper torque**.
 
 ---
@@ -116,7 +115,7 @@
 - **Line:** **`2.5 cm` (25 mm) black line**, total length `386.1 cm`.
 - **Clearances:** Line edge to board edge `≥ 18.75 cm`; separate line parts `≥ 23 cm` apart.
 - **Checkpoints:** `CP1–CP7` every `25 cm` along both board edges (light blue, referee Progress markers).
-- **End Bars (both ends):** **`24 × 2.5 cm`** solid perpendicular black bars (all 3 TCRT5000 sensors read BLACK simultaneously → turnaround / CMZ stop trigger!).
+- **End Bars (both ends):** **`24 × 2.5 cm`** solid perpendicular black bars (all 3 digital IR sensors read BLACK simultaneously → turnaround / CMZ stop trigger!).
 - **Track Features in Order:**
   1. Start straight: `15 cm`
   2. Sharp corner: **`90°`**
